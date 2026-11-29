@@ -51,7 +51,7 @@ button.primary{background:var(--moon);color:#141a35;border-color:var(--moon);fon
 
 /* stage panel */
 .stage{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:28px;margin-top:26px;align-items:start}
-@media (max-width:860px){.stage{grid-template-columns:1fr}}
+@media (max-width:860px){.stage{grid-template-columns:minmax(0,1fr)}}
 .st-meta{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .chip{font-family:var(--mono);font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;border:1px solid currentColor;border-radius:999px;padding:3px 10px}
 .time{font-family:var(--mono);font-size:12.5px;color:var(--muted)}
@@ -121,7 +121,7 @@ h3{font-size:12px;font-family:var(--mono);letter-spacing:.12em;text-transform:up
   <section class="overview">
     <h2>The whole night on one page</h2>
     <div class="ov" id="ov"></div>
-    <p class="foot">This page describes repository defaults. Your configuration chooses the sources, models, and optional steps. Logic checked on 25 October 2026. Only two times are real schedules: 04:00 from <code>dream.timer</code> and Sundays at 12:00 from <code>dream-audit.timer</code>, which you enable yourself; each adds up to 15 minutes of random delay. The other stage times help explain the order and are not measured. Embedding runs inside ingest and again after curation when enabled. It is not a separate service stage. The six stages run one after another in <code>dream.service</code>. If one stage fails, the next ones still run, and the run reports failed health.</p>
+    <p class="foot">This walkthrough follows the repository defaults. Your configuration chooses the sources, models, and optional steps. When enabled, the nightly timer runs at 04:00 and the weekly audit timer runs on Sundays at 12:00. Each adds up to 15 minutes of random delay. The other times illustrate the order. The two optional embedding passes run inside ingest and curation.</p>
   </section>
 </main>
 
@@ -145,14 +145,14 @@ const STEPS = [
 
  {id:'bed', short:'04:00', level:'n1', time:'04:00 (+ up to 15 min)', stage:'Falling asleep',
   title:'Lights out: the timer fires',
-  what:['A systemd timer starts dream.service at 04:00. If the laptop was off, it runs right after the next boot.',
-        'The service starts a metrics run, then runs six stages in order. Each stage goes through dream-stage --continue-on-error, so one bad stage does not stop the night.',
-        'Curation applies suggestions only in auto-apply mode. Character generation and judging skip while character is disabled.'],
-  where:[['dream/systemd/dream.timer','OnCalendar 04:00, Persistent=true, RandomizedDelaySec=900'],['dream/systemd/dream.service','the list of stages'],['dream-metrics start','marks the run as started']],
+  what:['When enabled, the nightly timer starts dream.service at 04:00 with up to 15 minutes of random delay. A missed run catches up after boot.',
+        'The service starts metrics, then runs the Character backup. If Character data exists, Dream keeps at most one snapshot per day. A failure during preparation stops the service before ingest.',
+        'Seven stages follow in order. An ordinary stage error is recorded and later stages continue. An interruption can stop the run.'],
+  where:[['dream/systemd/dream.timer','nightly schedule'],['dream/systemd/dream.service','preparation and stage order'],['dream character backup','daily Character snapshot when needed']],
   sleep:['The sleep gate','Your body clock opens a window when sleep comes easily. Persistent=true is like going to bed late when you missed bedtime: the sleep still happens. The random delay is like real life. Nobody falls asleep at the exact same minute.'],
-  scene:{nodes:[['tm',95,150,'dream.timer','04:00 + ≤15 min','check'],['sv',310,150,'dream.service','oneshot','check'],['mt',560,70,'dream-metrics','start','store'],['st',560,230,'dream-stage','×6, continue on error','check']],
-   edges:[['tm','sv','wake'],['sv','mt','start'],['sv','st','run']]},
-  cap:'One oneshot service, six stages, one metrics run around them.'},
+  scene:{nodes:[['tm',85,150,'dream.timer','04:00 + ≤15 min','check'],['mt',270,150,'Start metrics','dream.service','store'],['bk',450,150,'Character backup','daily snapshot','store'],['st',635,150,'Seven stages','dream-stage','check']],
+   edges:[['tm','mt',''],['mt','bk',''],['bk','st','']]},
+  cap:'Metrics and the Character backup run before the seven stages.'},
 
  {id:'ingest', short:'Ingest', level:'n1', time:'~04:00', stage:'N1 · light sleep',
   title:'Ingest: replay the day',
@@ -180,31 +180,42 @@ const STEPS = [
 
  {id:'distill', short:'Distill', level:'n2', time:'~04:05', stage:'N2 · light sleep',
   title:'Distill: mark what to keep',
-  what:['dream distill sends each changed session to the distill model, one call per session. The default route is Codex with low reasoning effort.',
+  what:['Dream sends a pending session revision to the distill model. The default route uses Codex with low reasoning effort. For a recognized temporary Codex error, Dream waits five seconds and retries once.',
         'The model returns structured findings: decisions, preferences, projects, references, open threads, and facts about the user.',
-        'The nightly run handles at most 50 sessions. A session that did not change is not sent again.'],
+        'The nightly run handles at most 50 sessions. A failed session stays pending for a later run.'],
   where:[['dream distill --yes --limit 50',''],['dream/prompts/distill.md','the prompt'],['[stages.distill] in ~/.config/dream/config.toml','provider and effort']],
   sleep:['Sleep spindles','N2 sleep has short bursts of brain waves called spindles. Studies link them to tagging which new memories to keep. Distill is the tagging step.'],
   scene:{nodes:[['d',95,150,'dream.db','changed sessions','store'],['m',325,150,'Distill model','configured route','model'],['o1',590,35,'decisions','','out'],['o2',590,82,'preferences','','out'],['o3',590,129,'projects','','out'],['o4',590,176,'references','','out'],['o5',590,223,'open_threads','','out'],['o6',590,270,'user_facts','','out']],
    edges:[['d','m','session'],['m','o1',''],['m','o2',''],['m','o3',''],['m','o4',''],['m','o5',''],['m','o6','']], small:true},
-  cap:'This is the first step that sends transcript text to a model provider.'},
+  cap:'The model extracts findings from the visible conversation.'},
+
+ {id:'delegate', short:'Delegate', level:'n2', time:'~04:10', stage:'N2 · light sleep',
+  title:'Delegate memory',
+  what:['The service calls dream delegate memory between distillation and consolidation. The delegate skips by default. To enable it, choose a delegate model, turn on delegate.enabled, and set review.mode to "auto-apply".',
+        'With the default limits, the delegate rejects pending suggestions older than 14 days. It can then ask its model to shorten up to two eligible topic files longer than 40,000 characters, taking their pending patches into account.',
+        'Dream checks the proposed text and the current file, backs up memory before the first write, and applies the shortened topic. Consolidation then reads the updated memory.'],
+  where:[['dream delegate memory','nightly stage'],['[delegate]','expiry, file size, and per-run limits'],['[stages.delegate]','provider and model for compaction']],
+  sleep:['Keeping the gist','You can remember the point of a long conversation after its exact wording fades. Here a shorter topic file keeps the details needed for future work.'],
+  scene:{nodes:[['old',100,75,'Old suggestions','past expiry','out'],['end',365,75,'Reject','record expiry','check'],['file',100,220,'Oversized topic','with pending patches','store'],['model',365,220,'Delegate model','draft shorter text','model'],['write',615,220,'Check and apply','backup before write','check']],
+   edges:[['old','end',''],['file','model',''],['model','write','']]},
+  cap:'The delegate can expire suggestions and shorten topic files before consolidation.'},
 
  {id:'consolidate', short:'Consolidate', level:'n3', time:'~04:15', stage:'N3 · deep sleep',
   title:'Consolidate: move it to long-term memory',
-  what:['dream consolidate gives the high-effort model two things: new distilled notes, and the current memory store.',
-        'By default that is the whole store. With consolidate.mode = "subset" it is MEMORY.md plus the 15 files most related to the new notes, and the model may also propose a patch: one exact passage replaced.',
-        'The model writes suggestions: new memory files or edits to existing ones. It does not write memory directly.',
+  what:['Dream compares distilled findings with existing memory. The default full mode also checks for stale memories when there are no new findings.',
+        'Full mode sends up to 800,000 characters of formatted memory files and warns when it cuts the text. Subset mode selects MEMORY.md, up to 15 related files by default, and files named in the findings. It fits whole files within the budget and lists remaining topics.',
+        'The model proposes changes for review. In subset mode, a new reason for deleting a Character pair also triggers an audit before the subset is processed, even without new sessions.',
         'A ledger records which notes were used. Progress follows that ledger, not timestamps, so no note is lost or used twice.'],
   where:[['dream consolidate',''],['[consolidate] mode = "full"','or "subset" with subset_files = 15'],['.suggestions/','preview files for review'],['dream/prompts/consolidate.md','the prompt; consolidate-subset.md in subset mode']],
   sleep:['Slow-wave sleep','Deep sleep has big, slow brain waves. One leading theory, systems consolidation, says memories replay from the hippocampus to the cortex here. That is where they last for years.'],
-  scene:{nodes:[['n',95,85,'Distilled notes','not yet consumed','store'],['k',95,215,'Current memory','all files, or a subset','store'],['m',335,150,'Consolidate model','configured route','model'],['s',590,85,'Suggestions','.suggestions/','out'],['l',590,215,'Ledger','notes marked as used','check']],
+  scene:{nodes:[['n',95,85,'Distilled notes','not yet consumed','store'],['k',95,215,'Current memory','bounded file context','store'],['m',335,150,'Consolidate model','configured route','model'],['s',590,85,'Suggestions','.suggestions/','out'],['l',590,215,'Ledger','notes marked as used','check']],
    edges:[['n','m','facts'],['k','m','context'],['m','s','idea'],['m','l','ids']]},
-  cap:'The deepest model call of the night. It sees what you already remember.'},
+  cap:'Consolidation produces suggestions for review and records which findings it used.'},
 
  {id:'curate', short:'Curate', level:'n2', time:'~04:25', stage:'N2 · light sleep',
   title:'Curate: keep, merge, or let go',
   what:['Dream groups pending suggestions by their target file. A review model reads one group at a time. It chooses accept, merge, reject, or defer for each suggestion and gives a reason.',
-        'The host code has the final word. It checks the file hash has not changed, the path stays inside the memory folder, and protected files are untouched. It makes a backup before every live write.',
+        'Dream checks the current file hash, target path, and protected files. It takes one memory backup before the first live write of this curation run.',
         'Topic files are reviewed first. MEMORY.md comes last, with the final topic text and review results. Dream updates explicitly named index lines and adds new links. It preserves other entries. Missing, pending, failed, or changed topic work defers the dependent index proposal.',
         'This requires review.mode = "auto-apply". The default, "suggest-only", leaves suggestions pending. When enabled, the embedder refreshes new summaries and memory edits after curation.'],
   where:[['dream suggestions curate-configured',''],['[review] mode = "auto-apply"','enables model review and checked writes'],['[stages.review]','which model reviews'],['memory/MEMORY.md','reviewed last; targeted line updates']],
@@ -214,14 +225,14 @@ const STEPS = [
   cap:'Review topic groups first, then the index. Refresh embeddings after curation.'},
 
  {id:'generate', short:'Generate', level:'rem', time:'~04:35', stage:'REM · dreaming',
-  title:'Character generate: dream up practice scenes',
-  what:['Optional. With character.enabled = true, this stage builds answer pairs: one answer that fits your character, and one that does not.',
-        'Real pairs come from moments when you corrected an agent. Synthetic pairs come from seed situations for each trait in your constitution.',
-        'The constitution is your own file of traits. Only you write it and approve it. At most 10 work items run per night.'],
-  where:[['dream character generate --source all --limit 10',''],['[character] enabled = false','disabled by default'],['~/.config/dream/character/constitution.md','your traits'],['dream/prompts/character-*.md','extract, response, expand']],
-  sleep:['REM dreams','Most vivid dreams come in REM sleep. The threat simulation theory (Revonsuo) says dreams rehearse situations that have not happened yet. Here the night invents scenes to practise good answers.'],
-  scene:{nodes:[['c',95,80,'Corrections','you fixed an answer','person'],['t',95,220,'Constitution','your traits','person'],['m',335,150,'Writer model','enabled by config','model'],['a',590,85,'Chosen answer','fits the traits','out'],['b',590,215,'Rejected answer','what to avoid','dim']],
-   edges:[['c','m','moment'],['t','m','trait'],['m','a','good'],['m','b','bad']]},
+  title:'Character generation from corrections',
+  what:['When Character is enabled, the nightly service looks for moments when you corrected an agent. It handles up to 10 correction work items.',
+        'For each eligible correction, Dream keeps the historical answer and generates an alternative using your approved constitution. Both answers go to the judge and then to you.',
+        'For a manual run, --source synthetic generates from trait seeds. The --source all option includes both corrections and seeds.'],
+  where:[['dream character generate --source corrections --limit 10','nightly command'],['[character] enabled = false','disabled by default'],['~/.config/dream/character/constitution.md','your traits']],
+  sleep:['REM dreams','A dream can return to a familiar situation with a different outcome. Here Dream revisits a real exchange and tries another answer.'],
+  scene:{nodes:[['c',95,75,'Correction','from a session','person'],['t',95,225,'Constitution','approved traits','person'],['m',340,225,'Writer model','regenerate answer','model'],['a',600,225,'New answer','proposed alternative','out'],['b',600,75,'Historical answer','from the session','store']],
+   edges:[['c','b','original'],['c','m','task'],['t','m','traits'],['m','a','']]},
   cap:'No weights are trained. Pairs are data for review and context.'},
 
  {id:'judge', short:'Judge', level:'rem', time:'~04:45', stage:'REM · dreaming',
@@ -242,19 +253,19 @@ const STEPS = [
         'If any stage failed, the run reports failed health, even though the other stages finished.'],
   where:[['dream-metrics success / finalize','ExecStartPost and ExecStopPost'],['dream/systemd/dream-exporter.service','Prometheus exporter'],['dream/monitoring_dashboard.py','Grafana dashboard']],
   sleep:['Sleep tracking','A sleep tracker on your wrist logs the stages of each night. You look at it in the morning to see if you slept well. Grafana is that screen.'],
-  scene:{nodes:[['s',95,150,'6 stages','ok / failed each','check'],['m',310,150,'dream-metrics','success / finalize','store'],['p',540,85,'dream-exporter','Prometheus','model'],['g',540,215,'Grafana','night report','out']],
+  scene:{nodes:[['s',95,150,'7 stages','stage results','check'],['m',310,150,'dream-metrics','success / finalize','store'],['p',540,85,'dream-exporter','Prometheus','model'],['g',540,215,'Grafana','night report','out']],
    edges:[['s','m','result'],['m','p','file'],['p','g','scrape']]},
   cap:'Failures stay visible. The night does not pretend it slept well.'},
 
  {id:'review', short:'Review', level:'wake', time:'Morning', stage:'Awake',
   title:'Morning review: write the dream down',
-  what:['You open the review queue. You read both answers, the verdict, and the flags. Then you accept, reject, defer, or edit.',
-        'Every decision needs the current hash of the pair and a reason. There is no batch accept. No nightly job can accept for you.',
-        'After you accept a pair, Dream drafts a short example from it. You review that short example too. A new session reminds you when short examples wait.'],
+  what:['Open Dream Review to compare both answers, read the verdict, and choose which answer to keep. In the CLI, accepting, rejecting, or editing requires the current pair hash and a reason. Deferring needs only the hash.',
+        'You can also delete a pair in Dream Review. If you give a reason, Dream passes it to consolidation and audits as evidence about what is still relevant. Any proposed memory change goes through suggestion review.',
+        'With Character enabled, accepting a pair requests a short draft. You review the draft separately before it can appear as an approved example.'],
   where:[['dream character list',''],['dream character accept ID --expected-sha HASH --reason "…"',''],['dream character short list','short examples waiting for you'],['dream character render','writes block.md for context']],
   sleep:['The dream journal','Most dreams fade within minutes of waking. People keep a notebook by the bed to catch them. Here nothing changes your character until you write the decision yourself.'],
-  scene:{nodes:[['y',85,150,'You','morning review','person'],['q',275,70,'character show','pair + verdicts','store'],['a',275,230,'accept','--expected-sha + reason','check'],['s',475,150,'Short example','auto draft','out'],['b',640,150,'block.md','rendered character','store']],
-   edges:[['y','q','read'],['y','a','decide'],['a','s','draft'],['s','b','approve']]},
+  scene:{nodes:[['y',85,150,'You','morning review','person'],['q',275,70,'Dream Review','pair + verdicts','store'],['a',275,230,'Accept pair','your choice','check'],['s',455,230,'Short draft','when enabled','out'],['b',635,230,'Approve draft','separate decision','person']],
+   edges:[['q','y','read'],['y','a','decide'],['a','s',''],['s','b','review']]},
   cap:'The model proposes, the host enforces, and the human decides.'},
 
  {id:'recall', short:'Recall', level:'wake', time:'Session start or during work', stage:'Awake',
@@ -269,15 +280,15 @@ const STEPS = [
    edges:[['s','c','opt-in'],['s','r','context'],['p','r','cue'],['t','r','query'],['r','u','hits'],['c','g',''],['u','g','']]},
   cap:'Recall never writes to the database and never blocks your session.'},
 
- {id:'audit', short:'Audit', level:'wake', time:'Sundays 12:00, weekly', stage:'Awake',
-  title:'Weekly audit: look back over everything',
-  what:['In subset mode a night sees only part of the store. So once a week, dream audit reads all of it, in chunks of whole files, and looks for memories that went stale.',
+ {id:'audit', short:'Audit', level:'wake', time:'Sundays at 12:00 or during subset consolidation', stage:'Awake',
+  title:'Audit the memory files',
+  what:['The optional Sunday timer runs dream audit. In subset mode, pending reasons from pair deletions also trigger this audit during consolidation. Dream checks eligible topic files in chunks, even with no new sessions.',
         'Each file comes with its recall usage: when recall last chose it, or never, and how often. The audit may only propose to remove a file or patch a passage. Those are suggestions, reviewed like any other.',
-        'Usage is evidence, not a verdict. Nothing is deleted because nobody recalled it, and a removal is dropped while the file is younger than 21 days. dream status --usage lists files unused for 90 days.'],
+        'Dream drops removal proposals for files modified within the last 21 days. You can inspect files unused for 90 days with dream status --usage.'],
   where:[['dream-audit.timer','Sundays 12:00, Persistent=true; installed, not enabled'],['dream audit','skips while consolidate.mode = "full"'],['[stages.audit]','which model audits'],['dream status --usage','read-only list of unused files']],
   sleep:['Reconsolidation','A recalled memory becomes open to change for a while and is then stored again, sometimes updated (Nader and colleagues, 2000). The audit is that second look: old files are opened again, checked against what recall really used, and patched or let go.'],
-  scene:{nodes:[['t',90,150,'dream-audit.timer','weekly','check'],['c',280,80,'Whole store','chunks of whole files','store'],['u',280,220,'recall_usage','last recalled · count','store'],['m',465,150,'Codex','audit · high','model'],['s',635,150,'remove / patch','suggestions only','out']],
-   edges:[['t','c','run'],['c','m','files'],['u','m','usage'],['m','s','idea']]},
+  scene:{nodes:[['t',85,75,'Sunday timer','when enabled','check'],['f',85,225,'Deletion reason','subset consolidation','person'],['c',275,150,'Audit inputs','files, usage, feedback','store'],['m',460,150,'Audit model','configured route','model'],['s',635,150,'Remove or patch','suggestions only','out']],
+   edges:[['t','c',''],['f','c',''],['c','m',''],['m','s','']]},
   cap:'Usage informs the audit. Removal still waits for review.'},
 
  {id:'forget', short:'Forget', level:'wake', time:'Any time', stage:'Awake',

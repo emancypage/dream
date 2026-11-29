@@ -2,14 +2,14 @@
 
 `dream` ingests agent transcripts, filters them to visible user/assistant turns, distils sessions into structured findings, and consolidates those findings into reviewable persistent-memory suggestions.
 
-Transcript sources and model providers are independent. The packaged profile reads Codex JSONL and Open Code SQLite sessions and runs both model stages through `codex exec`; Claude JSONL and Claude CLI remain optional adapters.
+Transcript sources and model providers are independent. The packaged profile reads Codex JSONL and Open Code SQLite sessions. It uses `codex exec` for distillation and consolidation. Claude JSONL and Claude CLI are optional adapters.
 
 For a visual walkthrough of one nightly run, see [How Dream works](https://emancypage.github.io/dream/how-dream-works.html). The page steps through each stage on a sleep hypnogram. Its source is [`docs/how-dream-works.html`](docs/how-dream-works.html).
 
 ## Requirements
 
 - **Python 3.11 or newer** — the runtime uses only the standard library (`tomllib` requires 3.11+).
-- **Codex CLI** — the default provider for both model stages. Install it, log in with your ChatGPT subscription (`codex login`), and keep it on `PATH`. `dream preflight` verifies the executable and the ChatGPT auth file without calling the model.
+- **Codex CLI** — the default provider for distillation and consolidation. Install it, log in with your ChatGPT subscription (`codex login`), and keep it on `PATH`. `dream preflight` verifies the executable and the ChatGPT auth file without calling the model.
 - **`~/.local/bin` on `PATH`** — the installer symlinks the CLI to `~/.local/bin/dream`.
 - **Optional: Claude CLI** — only needed if you configure a stage with the `claude-cli` provider type. A missing `claude` executable does not affect Codex-backed stages, ingest, status, or search.
 - **Platform: Linux or macOS.** The bundled systemd units for nightly runs are Linux-only.
@@ -17,19 +17,17 @@ For a visual walkthrough of one nightly run, see [How Dream works](https://emanc
 
 ## Install
 
-Choose a tag from [Dream releases](https://github.com/emancypage/dream/releases).
-Once the first release is published, install it in a directory you will keep:
+Choose a published tag and clone it into a directory you will keep. The examples below use `v0.2.0`. [Dream releases](https://github.com/emancypage/dream/releases)
 
 ```bash
-tag=v0.1.0  # Set this to the published version you want.
+tag=v0.2.0
 git clone --branch "$tag" https://github.com/emancypage/dream.git
 cd dream
 ./install.sh
 dream --version
 ```
 
-For a development install, including before the first release, clone without
-`--branch "$tag"` and run the same installer.
+For a development install, clone the default branch and run the same installer.
 
 The installer creates symlinks into your **current checkout directory** and, on first install, copies the default configuration:
 
@@ -42,7 +40,7 @@ published tag in the same checkout:
 
 ```bash
 cd dream
-tag=v0.1.0  # Set this to the release you want to install.
+tag=v0.2.0  # Choose the release you want to install.
 git fetch origin --tags
 git switch --detach "$tag"
 ./install.sh
@@ -126,9 +124,8 @@ token usage and cost. A refusal from the fallback model remains a failure.
 
 ### Recall and consolidation settings
 
-The packaged defaults keep the earlier behaviour: the embedder is off, usage
-does not reorder results, consolidation sends the whole store, and no local
-model provider is configured. `dream preflight` reports the embedder, whether
+By default the embedder and usage tie-break are off, consolidation uses
+`full` mode, and no local model provider is configured. `dream preflight` reports the embedder, whether
 the MCP server entry is in the Codex or OpenCode configuration (Claude Code
 keeps its own: `claude mcp get dream`) and the consolidation mode.
 
@@ -144,7 +141,7 @@ keeps its own: `claude mcp get dream`) and the consolidation mode.
 | `recall.embedder.timeout_seconds` | `1.5` | Wall-clock bound on one query embedding, at most 3 s (hooks time out after 5 s). |
 | `recall.embedder.dense_candidates` | `200` | Length of the dense list fused with the lexical lists (1 to 2,000). |
 | `recall.embedder.api_key_env` | unset | Name of an environment variable holding a bearer token; the value is never stored or logged. A value with control, whitespace or non-ASCII characters (a stray trailing newline, say) is refused before any request, and the error names only the variable. |
-| `consolidate.mode` | `"full"` | `"full"` sends the whole store nightly, byte-identical to earlier releases. `"subset"` sends `MEMORY.md` plus related topic files and leaves the staleness audit to the weekly `dream audit`. `dream consolidate --mode` overrides it for one run. |
+| `consolidate.mode` | `"full"` | `"full"` includes up to 800,000 characters of formatted memory files and warns when it cuts the text. `"subset"` selects `MEMORY.md` and related files, fits whole files within that budget, and lists the remaining topics by index line or filename. `dream consolidate --mode` overrides the mode for one run. |
 | `consolidate.subset_files` | `15` | Topic files sent in subset mode, besides `MEMORY.md` and files whose name a finding mentions. |
 | `stages.audit` | `provider = "codex"`, `reasoning_effort = "high"`, `timeout_seconds = 1800` | The model stage of `dream audit`, with the same keys as every stage. |
 | `providers.<name>.type = "openai-compatible"` | not configured | A local OpenAI-compatible generation server (llama-server, Ollama, vLLM) that a stage can route to. Keys: `base_url` (required), `model`, `api_key_env`, `remote_data_egress` (default `false`, same loopback rule) and `timeout_seconds` (default 600), one wall-clock bound on the whole call, the `json_object` retry included. `default-config.toml` has a commented `[providers.local-qwen]` example. |
@@ -174,11 +171,11 @@ After installing this update, reconnect existing Dream MCP servers once to load 
 ## Privacy and data flow
 
 - **Local reads.** `dream ingest` and `dream search` read only local transcript stores (by default Codex JSONL under `~/.codex/sessions` and Open Code SQLite at `~/.local/share/opencode/opencode.db`) and the local Dream SQLite database. By default they make no network or model calls. When `[recall.embedder]` is enabled, `dream ingest` (like `dream embed`, `dream recall-eval` and `dream recall-calibrate --mode lexical_plus_embedder`) also sends scrubbed document text to the configured embedding server, loopback only unless `remote_data_egress = true`; `dream search` never transmits anything.
-- **Model calls send content.** The `distill` and `consolidate` stages send selected session content to the model provider configured for that stage — by default the Codex CLI against your ChatGPT subscription. Distillation sends the filtered transcript of a session; consolidation sends the distilled notes plus the current memory store. The review stage uses its configured provider and sends pending suggestions plus bounded target context.
+- **Model calls send content.** Distillation sends a filtered, length-limited transcript. Consolidation sends distilled notes and the memory context selected by its mode. Each stage uses its configured provider. When the memory delegate is enabled, its provider receives the topic text and eligible pending patches for compaction. The review provider receives pending suggestions and bounded context for their target.
 - **Local embedder (off by default).** With `[recall.embedder]` enabled, `dream ingest`, `dream embed` and the nightly `dream suggestions curate-configured` send the scrubbed text of approved memories and distilled summaries (raw transcripts only with `recall.allow_raw_transcript_prompt = true`) to the embedding server, and prompt hooks and agent queries send the scrubbed query. `dream recall-eval` and `dream recall-calibrate --mode lexical_plus_embedder` send the scrubbed text of every fixture document (raw transcripts only with `recall.allow_raw_transcript_prompt = true`) and query, which for the private fixture are copies of your memories. Only loopback URLs are accepted unless `remote_data_egress = true`. Vectors stay in the local database.
 - **Local generation provider.** A stage routed to an `openai-compatible` provider sends that stage's prompt to its `base_url`, again loopback only unless `remote_data_egress = true`. For `distill` that prompt holds the filtered session text.
 - **Private eval fixture.** `dream eval-build` sends sampled approved memories and summaries, with the retention policy, to the configured `distill` provider to write test questions, and stores copies of those memories in `~/.config/dream/eval/private.json` (file mode 0600, directory 0700), outside the repository. `.gitignore` also excludes `dream/fixtures/private*`. `dream recall-calibrate` refuses public fixtures and anything under `dream/fixtures/`, evaluates on an in-memory copy, and writes to the live database only with `--apply`.
-- **Weekly audit and subset mode.** `dream audit` sends every topic file, in chunks of at most 200,000 characters (a larger file gets a chunk of its own), with the `MEMORY.md` index and per-file usage annotations, to the `audit` stage provider. Subset consolidation sends `MEMORY.md`, the remaining index lines and the related topic files (at most `subset_files`, plus files a finding names) instead of the whole store.
+- **Audit inputs.** The audit provider receives eligible topic files in chunks of up to 200,000 characters, with a larger file sent in its own chunk. Each call includes the `MEMORY.md` index and per-file usage. When you give a reason for deleting a pair in Dream Review, consolidation and audit prompts also include that feedback and its subject. Proposals that cite the feedback ID carry the reason into curation.
 - **Recall usage.** `dream ingest` counts which documents the hooks delivered (whose block reached the agent's context), from hook markers older than 24 hours, into the local `recall_usage` table and deletes those markers. `dream recall` and agent queries are never counted. Usage only annotates and breaks ties; it never deletes anything.
 - **Everything else stays local.** The SQLite database (`~/.claude/dream.db` by default), suggestion previews (`.suggestions/`), and the memory store remain on your machine.
 - **Check your configuration first.** Before the first run, review the `[[sources]]` roots and the `[stages.*]`/`[providers.*]` entries in `~/.config/dream/config.toml` so you know which transcripts are read and where their content is sent.
@@ -202,13 +199,17 @@ opencode-sqlite    codex/claude    conflict-safe apply
 claude-jsonl
 ```
 
-The pipeline stages are:
+The nightly service starts metrics and runs `dream character backup` before its seven stages.
 
-1. `ingest`: count recall usage from old hook markers, discover configured sources (Codex JSONL, Open Code SQLite, optional Claude JSONL), filter to visible user/assistant turns, and index messages with SQLite FTS5. It then synchronizes the recall index and, when the local embedder is enabled, embeds new or changed recall documents.
-2. `distill`: call the provider configured for the `distill` stage once per changed session revision.
-3. `consolidate`: call the configured `consolidate` provider and produce suggestions, from the whole store (`full`) or from `MEMORY.md` plus related files (`subset`, which can also propose exact-span `patch` edits).
-4. `suggestions`: inspect and resolve suggestions with file-version preconditions and backups.
-5. `audit` (weekly, optional): review the whole store in chunks for stale files and propose only `remove` and `patch` suggestions. Needed only with `consolidate.mode = "subset"`.
+1. **Ingest** counts recall usage from old hook markers and indexes visible user and assistant messages from enabled sources with SQLite FTS5. It synchronizes the recall index and refreshes embeddings when enabled.
+2. **Distill** extracts findings from up to 50 pending session revisions. On a recognized temporary Codex error it retries once after five seconds.
+3. **Delegate memory** skips by default. With the delegate enabled and review set to `auto-apply`, it rejects expired suggestions and can shorten oversized topic files before consolidation.
+4. **Consolidate** compares distilled findings with existing memory and proposes changes. The mode determines which files the model sees.
+5. **Curate suggestions** leaves proposals pending in the default `suggest-only` mode. In `auto-apply`, a model reviews them by target and the host checks each change. It takes one memory backup before the first live write of the curation run.
+6. **Generate character pairs** uses up to 10 correction examples when Character is enabled. Each pair contains the historical answer and a new answer generated using the approved constitution.
+7. **Judge character pairs** checks up to 10 pairs in both answer orders when Character is enabled. A human chooses which answers to accept.
+
+The optional weekly audit has its own timer. In `subset` mode, a new reason given for deleting a pair in Dream Review also triggers an audit during the next consolidation, even with no new sessions. The audit proposes removals or exact-passage edits for review. [Dream Review](plugins/dream-review/README.md#use)
 
 Consolidation uses an explicit ledger of consumed distillation identities. It does not use session timestamps as its progress cursor and does not silently consume truncated batches.
 
@@ -303,7 +304,7 @@ dream status --usage
 - `dream recall-calibrate --fixtures PATH --mode MODE [--output FILE] [--apply]` computes the selection threshold for one mode. Without `--apply` it only prints the record (and writes `--output`); `--apply` is the only writer of `recall_calibrations`. Rerun it with `--mode lexical_plus_embedder` after changing the embedder model or dimension and after `dream embed --refresh`.
 - `dream embed [--refresh]` synchronizes the recall index, then stores vectors for documents that have none under the current embedder (`--refresh` re-embeds everything, the step after swapping a model behind the same name). The nightly run does the incremental part on its own, twice: `dream ingest` after its sync, and `dream suggestions curate-configured` for what distillation and the accepted suggestions changed that night. Each step synchronizes the index with the current retention policy first and embeds nothing when that fails, so a newly excluded memory is never sent. Interactive `dream review` and `dream suggestions accept|merge` synchronize the index without embedding, so an accepted file is recalled lexically only until the next nightly run or `dream embed`.
 - `dream consolidate --mode full|subset` overrides `consolidate.mode` for one run.
-- `dream audit [--force] [--model MODEL]` runs the weekly staleness audit. With `consolidate.mode = "full"` it exits without a model call unless `--force` is given, because the nightly run already audits the whole store.
+- `dream audit [--force] [--model MODEL]` audits eligible topic files in chunks. With `consolidate.mode = "full"` it skips unless forced, because nightly consolidation already checks the memory included in its prompt.
 - `dream status --usage` lists approved memory files that automatic recall has not delivered in the last 90 days, with their index lines and the start of the observation window. It only reads.
 
 Agents can also query approved memory during a session with `dream recall` or the MCP server; see [Mid-session recall for agents](#mid-session-recall-for-agents).
@@ -428,7 +429,7 @@ Search indexed conversations:
 ```bash
 dream search "postgres migration"
 dream search "docker daemon ip" --role assistant
-dream search 'NEAR("dream" "memory", 5)' --project -home-alice-Dev-api
+dream search 'NEAR("dream" "memory", 5)' --project=-home-alice-Dev-api
 ```
 
 Machine-readable review:
@@ -548,7 +549,7 @@ Each session records source, external identity, content revision, and parser ver
 
 ## Scheduling (Linux)
 
-`dream/systemd/dream.service` runs:
+After `dream-metrics start` and `dream character backup`, `dream/systemd/dream.service` runs these commands in order.
 
 ```text
 dream ingest
@@ -556,11 +557,11 @@ dream distill --yes --limit 50
 dream delegate memory
 dream consolidate
 dream suggestions curate-configured
-dream character generate --source all --limit 10
+dream character generate --source corrections --limit 10
 dream character judge --limit 10
 ```
 
-The review stage asks its configured provider for accept/reject/merge/defer decisions. The unit contains no literal provider commands. TOML selects all providers and models, including Claude-backed review when configured.
+The service records the result of each stage. The configuration selects the providers and models for the enabled stages.
 
 ```bash
 ./install.sh
@@ -773,6 +774,8 @@ are scoped to the command. Disabled character stages need no model or executable
 Historical Claude-session responses carry an overlap warning when Claude judges
 them. The original response can benefit from that shared-family bias. Review must
 show the warning, including verdicts against the proposed chosen response.
+
+For manual generation, `--source all` includes both corrections and trait seeds. The nightly service uses `--source corrections`.
 
 ```bash
 dream character estimate --source all --limit 10
