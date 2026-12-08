@@ -678,7 +678,9 @@ the retention policy are not touched.
 A skip is shown in three places: `dream distill` prints
 `Skipped after 2 failed nights: <n>`, `dream status` lists each skipped session
 with its error code and last failure date, and the exporter reports
-`dream_distill_sessions_skipped`. To try the skipped sessions again:
+`dream_distill_sessions_skipped`. A session in a project that the retention
+policy excludes is never distilled, so it is not counted as skipped. To try the
+skipped sessions again:
 
 ```bash
 dream distill --retry-skipped --yes

@@ -10,11 +10,11 @@ import hashlib
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, NamedTuple
 
 from backend import generate
 from config import DreamConfig, load_config
-from retention_policy import load_retention_policy, filter_notes
+from retention_policy import RetentionPolicy, load_retention_policy, filter_notes
 
 DEFAULT_MODEL = None
 PROMPT_PATH = Path(__file__).parent / "prompts" / "distill.md"
@@ -298,6 +298,14 @@ def _drop_unchanged_local_routes(conn: sqlite3.Connection, rows: list, stage: di
 
 MAX_FAILED_NIGHTS = 2
 FAILED_KEY_PREFIX = "distill_failed:"
+MAX_FAILURE_CODE_CHARS = 80
+
+
+class SkippedSession(NamedTuple):
+    session_id: str
+    nights: int
+    last_date: str
+    code: str
 
 
 def _today() -> dt.date:
@@ -324,7 +332,7 @@ def record_distill_failure(conn: sqlite3.Connection, session_id: str, code: str)
         nights += 1
     conn.execute(
         "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
-        (key, json.dumps({"nights": nights, "last_date": today, "code": code[:80]})),
+        (key, json.dumps({"nights": nights, "last_date": today, "code": code[:MAX_FAILURE_CODE_CHARS]})),
     )
     conn.commit()
     return nights
@@ -335,8 +343,8 @@ def clear_distill_failure(conn: sqlite3.Connection, session_id: str) -> None:
     conn.commit()
 
 
-def skipped_sessions(conn: sqlite3.Connection) -> list[tuple[str, int, str, str]]:
-    """Sessions past the failed-night limit: (session_id, nights, last_date, code)."""
+def skipped_sessions(conn: sqlite3.Connection, policy: RetentionPolicy) -> list[SkippedSession]:
+    """Sessions past the failed-night limit, without projects the retention policy excludes."""
     skipped = []
     for key, value in conn.execute(
         "SELECT key, value FROM meta WHERE substr(key, 1, ?) = ? ORDER BY key",
@@ -346,9 +354,11 @@ def skipped_sessions(conn: sqlite3.Connection) -> list[tuple[str, int, str, str]
         if record.get("nights", 0) < MAX_FAILED_NIGHTS:
             continue
         session_id = key[len(FAILED_KEY_PREFIX):]
-        if conn.execute("SELECT 1 FROM sessions WHERE session_id=?", (session_id,)).fetchone() is None:
+        row = conn.execute("SELECT project_slug FROM sessions WHERE session_id=?", (session_id,)).fetchone()
+        if row is None or policy.excludes(project_slug=row[0]):
             continue
-        skipped.append((session_id, record["nights"], str(record.get("last_date", "")), str(record.get("code", ""))))
+        skipped.append(SkippedSession(session_id, record["nights"], str(record.get("last_date", "")),
+                                      str(record.get("code", ""))))
     return skipped
 
 
@@ -399,6 +409,6 @@ def sessions_needing_distill(
     rows = conn.execute(sql, params).fetchall()
     if current_route is not None:
         rows = _drop_unchanged_local_routes(conn, rows, stage, current_route)
-    skipped = {row[0] for row in skipped_sessions(conn)}
+    skipped = {row.session_id for row in skipped_sessions(conn, policy)}
     return [(r[0], r[1]) for r in rows
             if r[0] not in excluded_sessions and (r[0] in skipped) == only_skipped]

@@ -68,7 +68,7 @@ from recall_hook_state import claim_hook_event, finish_hook_event, successful_se
 from recall_render import delivered_ids  # noqa: E402
 from recall_hooks import install_hooks, uninstall_hooks  # noqa: E402
 from storage import open_db_readonly  # noqa: E402
-from retention_policy import RetentionPolicyError, POLICY_FILE, excludes_source_sessions, excludes_suggestion, load_retention_policy  # noqa: E402
+from retention_policy import RetentionPolicy, RetentionPolicyError, POLICY_FILE, excludes_source_sessions, excludes_suggestion, load_retention_policy  # noqa: E402
 from pause_control import PAUSE_NOTICE, is_paused, pause, resume  # noqa: E402
 
 
@@ -445,6 +445,9 @@ def cmd_estimate(args: argparse.Namespace) -> int:
     return 0
 
 
+RETRY_SKIPPED_HINT = "Retry: dream distill --retry-skipped --yes"
+
+
 def cmd_distill(args: argparse.Namespace) -> int:
     conn = open_db(args.db)
     retry_skipped = getattr(args, "retry_skipped", False)
@@ -453,10 +456,9 @@ def cmd_distill(args: argparse.Namespace) -> int:
         refresh_config=getattr(args, "refresh", False), model=getattr(args, "model", None),
         only_skipped=retry_skipped,
     )
-    n_skipped = 0 if retry_skipped else len(skipped_sessions(conn))
+    n_skipped = 0 if retry_skipped else len(skipped_sessions(conn, load_retention_policy(args.config.memory_root)))
     if n_skipped:
-        print(f"Skipped after {MAX_FAILED_NIGHTS} failed nights: {n_skipped}. "
-              "Retry: dream distill --retry-skipped --yes")
+        print(f"Skipped after {MAX_FAILED_NIGHTS} failed nights: {n_skipped}. {RETRY_SKIPPED_HINT}")
     if not candidates:
         print("Nothing to distill.")
         return 0
@@ -475,7 +477,6 @@ def cmd_distill(args: argparse.Namespace) -> int:
         return 2
 
     total_in = total_out = total_cache_w = total_cache_r = 0
-    failures = 0
     succeeded = 0
     failed_codes: list[tuple[str, str]] = []
     t_start = __import__("time").monotonic()
@@ -484,8 +485,8 @@ def cmd_distill(args: argparse.Namespace) -> int:
             res = distill_session(conn, sid, model=args.model, config=args.config, memory_root=args.config.memory_root)
         except Exception as e:
             print(f"  {_color('!', 'red')} {sid}: {type(e).__name__}: {e}")
-            failures += 1
-            failed_codes.append((sid, str(getattr(e, "code", None) or type(e).__name__)))
+            code = e.code if isinstance(e, ProviderError) and e.code else type(e).__name__
+            failed_codes.append((sid, str(code)))
             continue
         if res is None:
             continue
@@ -511,7 +512,7 @@ def cmd_distill(args: argparse.Namespace) -> int:
             record_distill_failure(conn, sid, code)
     print(f"\nTotal: in={total_in:,} out={total_out:,} cache_w={total_cache_w:,} cache_r={total_cache_r:,}")
     print(f"Provider: {_sub_label()}.")
-    return 1 if failures else 0
+    return 1 if failed_codes else 0
 
 
 def _subset_embedder(config):
@@ -1807,12 +1808,16 @@ def cmd_status(args: argparse.Namespace) -> int:
     print(f"Sessions ingested:  {scalar('SELECT COUNT(*) FROM sessions')}")
     print(f"Messages:           {scalar('SELECT COUNT(*) FROM messages'):,}")
     print(f"Distilled:          {scalar('SELECT COUNT(*) FROM distilled')}")
-    skipped = skipped_sessions(conn)
+    try:
+        policy = load_retention_policy(args.config.memory_root)
+    except RetentionPolicyError:
+        policy = RetentionPolicy()
+    skipped = skipped_sessions(conn, policy)
     print(f"Distill skipped:    {len(skipped)}")
-    for session_id, _nights, last_date, code in skipped:
-        print(f"  {session_id}  {code}  {last_date}")
+    for row in skipped:
+        print(f"  {row.session_id}  {row.code}  {row.last_date}")
     if skipped:
-        print("  Retry: dream distill --retry-skipped --yes")
+        print(f"  {RETRY_SKIPPED_HINT}")
     pending = scalar("SELECT COUNT(*) FROM suggestions WHERE status='pending'")
     accepted = scalar("SELECT COUNT(*) FROM suggestions WHERE status='accepted'")
     print(f"Suggestions pending: {pending}")
