@@ -686,6 +686,9 @@ skipped sessions again:
 dream distill --retry-skipped --yes
 ```
 
+The retry also applies the `--refresh` rules, so it reaches a session that was
+skipped in `--refresh` runs.
+
 ## Monitoring (Linux)
 
 The scheduled service records a bounded JSON state file at

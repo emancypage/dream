@@ -451,9 +451,10 @@ RETRY_SKIPPED_HINT = "Retry: dream distill --retry-skipped --yes"
 def cmd_distill(args: argparse.Namespace) -> int:
     conn = open_db(args.db)
     retry_skipped = getattr(args, "retry_skipped", False)
+    # A session skipped in --refresh runs is selected only under the refresh rules.
     candidates = sessions_needing_distill(
         conn, min_chars=args.min_chars, project_slug=args.project, config=args.config,
-        refresh_config=getattr(args, "refresh", False), model=getattr(args, "model", None),
+        refresh_config=getattr(args, "refresh", False) or retry_skipped, model=getattr(args, "model", None),
         only_skipped=retry_skipped,
     )
     n_skipped = 0 if retry_skipped else len(skipped_sessions(conn, load_retention_policy(args.config.memory_root)))

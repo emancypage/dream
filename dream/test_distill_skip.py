@@ -214,6 +214,21 @@ def test_failed_retry_keeps_the_session_skipped(monkeypatch, tmp_path):
     assert _stored(conn, "bad") == {"nights": 3, "last_date": "2026-12-03", "code": "RuntimeError"}
 
 
+def test_retry_reaches_a_session_skipped_in_refresh_runs(monkeypatch, tmp_path):
+    conn = _cli_db(monkeypatch, "bad", "ok")
+    conn.executemany("INSERT INTO distilled(session_id, prompt_version, notes_json) VALUES (?, 'old', '{}')",
+                     [("bad",), ("ok",)])
+    conn.commit()
+    _fake_distill(monkeypatch, {"bad"})
+    _run(monkeypatch, tmp_path, 1, refresh=True)
+    _run(monkeypatch, tmp_path, 2, refresh=True)
+    assert [row.session_id for row in _skipped(conn)] == ["bad"]
+    calls = _fake_distill(monkeypatch, set())
+    assert _run(monkeypatch, tmp_path, 3, retry_skipped=True) == 0
+    assert calls == ["bad"]
+    assert _skipped(conn) == []
+
+
 def test_excluded_project_is_left_out_of_the_skip_line(monkeypatch, tmp_path, capsys):
     conn = _cli_db(monkeypatch, "ok")
     _add_session(conn, "bad", project="old")
