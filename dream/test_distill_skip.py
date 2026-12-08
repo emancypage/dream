@@ -211,6 +211,7 @@ def test_failed_retry_keeps_the_session_skipped(monkeypatch, tmp_path):
     assert _run(monkeypatch, tmp_path, 3, retry_skipped=True) == 1
     assert sorted(calls) == ["bad", "bad2"]
     assert [row.session_id for row in _skipped(conn)] == ["bad"]
+    assert _stored(conn, "bad") == {"nights": 3, "last_date": "2026-12-03", "code": "RuntimeError"}
 
 
 def test_excluded_project_is_left_out_of_the_skip_line(monkeypatch, tmp_path, capsys):

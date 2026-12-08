@@ -485,8 +485,7 @@ def cmd_distill(args: argparse.Namespace) -> int:
             res = distill_session(conn, sid, model=args.model, config=args.config, memory_root=args.config.memory_root)
         except Exception as e:
             print(f"  {_color('!', 'red')} {sid}: {type(e).__name__}: {e}")
-            code = e.code if isinstance(e, ProviderError) and e.code else type(e).__name__
-            failed_codes.append((sid, str(code)))
+            failed_codes.append((sid, e.code if isinstance(e, ProviderError) and e.code else type(e).__name__))
             continue
         if res is None:
             continue

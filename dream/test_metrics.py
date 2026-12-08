@@ -320,6 +320,14 @@ class DistillSkippedGaugeTest(unittest.TestCase):
         text = metrics.collect_metrics(root / "run.json", config=config)
         self.assertEqual(self._gauge_lines(text), [f"{self.GAUGE} 0"])
 
+    def test_invalid_retention_policy_only_drops_the_gauge(self):
+        root, config = self._store(nights=2)
+        (root / "memory").mkdir()
+        (root / "memory" / ".dream-retention.json").write_text("not json", encoding="utf-8")
+        text = metrics.collect_metrics(root / "run.json", config=config)
+        self.assertEqual(self._gauge_lines(text), [])
+        self.assertIn("dream_character_short_review_source_up", text)
+
     def test_gauge_is_absent_without_a_database(self):
         from config import load_config
 
