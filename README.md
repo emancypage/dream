@@ -664,6 +664,31 @@ for example `exit_1:status_400:invalid_json_schema`, `timeout` or
 `invalid_json`. `dream character generate` and `dream delegate memory` report
 that code; they never log the provider's message or model output.
 
+**Sessions that keep failing in distill.** One session that the provider
+refuses would otherwise fail the `distill` stage every night. A session that
+fails on two nights (`distill.MAX_FAILED_NIGHTS`) is skipped from the third
+night on. A failure counts at most once per local date, and only when another
+session was distilled successfully in the same run, so a run in which the
+provider fails for every session counts nothing. A provider that stops working
+in the middle of a run is not detected: the failures after that point count.
+A success clears the counter. The counter is stored in the `meta`
+table with the provider's short error code, never its message. Transcripts and
+the retention policy are not touched.
+
+A skip is shown in three places: `dream distill` prints
+`Skipped after 2 failed nights: <n>`, `dream status` lists each skipped session
+with its error code and last failure date, and the exporter reports
+`dream_distill_sessions_skipped`. A session in a project that the retention
+policy excludes is never distilled, so it is not counted as skipped. To try the
+skipped sessions again:
+
+```bash
+dream distill --retry-skipped --yes
+```
+
+The retry also applies the `--refresh` rules, so it reaches a session that was
+skipped in `--refresh` runs.
+
 ## Monitoring (Linux)
 
 The scheduled service records a bounded JSON state file at
@@ -690,6 +715,9 @@ dashboard panels. Back up the live files before applying generated output.
 `dream_recall_documents_unused_90d` counts approved memory documents that automatic
 recall has not selected in the last 90 days. Like every exporter metric it carries
 no document IDs or paths.
+
+`dream_distill_sessions_skipped` counts the sessions that the `distill` stage
+skips after two failed nights. It carries no session IDs.
 
 The short-review panel shows `dream_character_short_drafts_pending`. The exporter
 reads the current eligible draft count on every scrape, so approval updates the

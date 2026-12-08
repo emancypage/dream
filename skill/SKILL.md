@@ -53,6 +53,7 @@ automatic recall unless duplicate injection is intentional.
 - For ingestion, run `dream ingest`. Configured sources include Codex JSONL (`codex-jsonl`) and Open Code SQLite (`opencode-sqlite`); Claude JSONL stays disabled unless enabled.
 - For estimation, run `dream estimate -v`.
 - For distillation, run `dream distill --yes` and preserve any user-supplied limit or project filter.
+- `dream status` lists sessions that distill skips after two failed nights. Run `dream distill --retry-skipped --yes` only when the user asks.
 - For consolidation, run `dream consolidate`.
 - Before a task that touches a project, a user preference or a past decision, recall approved memory with `dream recall` as described below.
 - For conversation search or a verbatim transcript lookup, run `dream search <query> --limit 20`; preserve requested role/project filters.
