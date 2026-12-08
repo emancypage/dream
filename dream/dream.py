@@ -45,7 +45,14 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 from ingest import discover_jsonl, harvest_recall_usage, home_project_slug, ingest_file, ingest_configured_sources  # noqa: E402
-from distill import distill_session, sessions_needing_distill  # noqa: E402
+from distill import (  # noqa: E402
+    MAX_FAILED_NIGHTS,
+    clear_distill_failure,
+    distill_session,
+    record_distill_failure,
+    sessions_needing_distill,
+    skipped_sessions,
+)
 from consolidate import consolidate as run_consolidate  # noqa: E402
 from consolidate import PatchError, memory_files, patch_text, run_audit, states_deletion  # noqa: E402
 from compact import MAX_COMPACT_INPUT_CHARS, CompactionError, propose as propose_compaction, select_files as select_compaction_files  # noqa: E402
@@ -440,10 +447,16 @@ def cmd_estimate(args: argparse.Namespace) -> int:
 
 def cmd_distill(args: argparse.Namespace) -> int:
     conn = open_db(args.db)
+    retry_skipped = getattr(args, "retry_skipped", False)
     candidates = sessions_needing_distill(
         conn, min_chars=args.min_chars, project_slug=args.project, config=args.config,
         refresh_config=getattr(args, "refresh", False), model=getattr(args, "model", None),
+        only_skipped=retry_skipped,
     )
+    n_skipped = 0 if retry_skipped else len(skipped_sessions(conn))
+    if n_skipped:
+        print(f"Skipped after {MAX_FAILED_NIGHTS} failed nights: {n_skipped}. "
+              "Retry: dream distill --retry-skipped --yes")
     if not candidates:
         print("Nothing to distill.")
         return 0
@@ -463,6 +476,8 @@ def cmd_distill(args: argparse.Namespace) -> int:
 
     total_in = total_out = total_cache_w = total_cache_r = 0
     failures = 0
+    succeeded = 0
+    failed_codes: list[tuple[str, str]] = []
     t_start = __import__("time").monotonic()
     for i, (sid, chars) in enumerate(candidates, 1):
         try:
@@ -470,9 +485,12 @@ def cmd_distill(args: argparse.Namespace) -> int:
         except Exception as e:
             print(f"  {_color('!', 'red')} {sid}: {type(e).__name__}: {e}")
             failures += 1
+            failed_codes.append((sid, str(getattr(e, "code", None) or type(e).__name__)))
             continue
         if res is None:
             continue
+        succeeded += 1
+        clear_distill_failure(conn, sid)
         total_in += res.input_tokens or 0
         total_out += res.output_tokens or 0
         total_cache_w += res.cache_creation_tokens or 0
@@ -487,6 +505,10 @@ def cmd_distill(args: argparse.Namespace) -> int:
               f"in={token(res.input_tokens, 4)} out={token(res.output_tokens, 3)} "
               f"cw={token(res.cache_creation_tokens, 5)} cr={token(res.cache_read_tokens, 5)} "
               f"findings={n_findings:>2}  eta={int(eta)//60:02d}:{int(eta)%60:02d}  {summary}")
+    # A run with no success is treated as a provider outage and counts nothing.
+    if succeeded:
+        for sid, code in failed_codes:
+            record_distill_failure(conn, sid, code)
     print(f"\nTotal: in={total_in:,} out={total_out:,} cache_w={total_cache_w:,} cache_r={total_cache_r:,}")
     print(f"Provider: {_sub_label()}.")
     return 1 if failures else 0
@@ -1785,6 +1807,12 @@ def cmd_status(args: argparse.Namespace) -> int:
     print(f"Sessions ingested:  {scalar('SELECT COUNT(*) FROM sessions')}")
     print(f"Messages:           {scalar('SELECT COUNT(*) FROM messages'):,}")
     print(f"Distilled:          {scalar('SELECT COUNT(*) FROM distilled')}")
+    skipped = skipped_sessions(conn)
+    print(f"Distill skipped:    {len(skipped)}")
+    for session_id, _nights, last_date, code in skipped:
+        print(f"  {session_id}  {code}  {last_date}")
+    if skipped:
+        print("  Retry: dream distill --retry-skipped --yes")
     pending = scalar("SELECT COUNT(*) FROM suggestions WHERE status='pending'")
     accepted = scalar("SELECT COUNT(*) FROM suggestions WHERE status='accepted'")
     print(f"Suggestions pending: {pending}")
@@ -2269,6 +2297,8 @@ def main(argv: list[str] | None = None) -> int:
     pd.add_argument("--yes", "-y", action="store_true")
     pd.add_argument("--model", default=None, help="Temporary model override")
     pd.add_argument("--refresh", action="store_true", help="Re-distill sessions produced by older prompt/provider configuration")
+    pd.add_argument("--retry-skipped", action="store_true",
+                    help="Retry only the sessions skipped after repeated failed nights")
     pd.set_defaults(func=cmd_distill)
 
     pc = sub.add_parser("consolidate", help="Run the configured consolidation stage")

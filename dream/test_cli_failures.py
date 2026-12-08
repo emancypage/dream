@@ -1,5 +1,6 @@
 import argparse
 import sqlite3
+from pathlib import Path
 
 import dream
 from config import load_config
@@ -7,6 +8,7 @@ from config import load_config
 
 def test_distill_returns_nonzero_when_provider_call_fails(monkeypatch, tmp_path, capsys):
     conn = sqlite3.connect(":memory:")
+    conn.executescript((Path(__file__).parent / "schema.sql").read_text(encoding="utf-8"))
     monkeypatch.setattr(dream, "open_db", lambda _path: conn)
     session_id = "codex:00000000-0000-4000-8000-000000000001"
     monkeypatch.setattr(dream, "sessions_needing_distill", lambda *a, **k: [(session_id, 1000)])

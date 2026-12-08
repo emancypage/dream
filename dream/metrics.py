@@ -362,6 +362,19 @@ def _recall_usage_lines(conn: sqlite3.Connection) -> list[str]:
     ]
 
 
+def _distill_skipped_lines(conn: sqlite3.Connection) -> list[str]:
+    from distill import skipped_sessions
+    try:
+        count = len(skipped_sessions(conn))
+    except sqlite3.Error:
+        return []
+    return [
+        "# HELP dream_distill_sessions_skipped Sessions the distill stage skips after repeated failed nights.",
+        "# TYPE dream_distill_sessions_skipped gauge",
+        f"dream_distill_sessions_skipped {count}",
+    ]
+
+
 def collect_metrics(state_path: Path, *, config=None, stale_after: float = DEFAULT_STALE_AFTER) -> str:
     """Read the review queue on every scrape, independently of nightly run state."""
     from config import load_config
@@ -386,6 +399,7 @@ def collect_metrics(state_path: Path, *, config=None, stale_after: float = DEFAU
         # Independent of the review queue: either can be readable without the other.
         if conn is not None:
             lines.extend(_recall_usage_lines(conn))
+            lines.extend(_distill_skipped_lines(conn))
     finally:
         if conn is not None:
             conn.close()

@@ -268,5 +268,59 @@ class RecallUsageGaugeTest(unittest.TestCase):
         self.assertFalse((root / "missing.db").exists())
 
 
+class DistillSkippedGaugeTest(unittest.TestCase):
+    GAUGE = "dream_distill_sessions_skipped"
+    SESSION_ID = "11111111-2222-4333-8444-555555555555"
+
+    def _store(self, *, nights):
+        import dream
+        from config import load_config
+
+        root = Path(tempfile.mkdtemp(prefix="dream-metrics-skipped-"))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        db_path = root / "dream.db"
+        conn = dream.open_db(db_path)
+        conn.execute(
+            "INSERT INTO sessions(session_id, project_slug, jsonl_path, jsonl_mtime, total_chars) "
+            "VALUES (?, 'proj', '/tmp/s.jsonl', 0, 1000)",
+            (self.SESSION_ID,),
+        )
+        if nights:
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES (?, ?)",
+                (f"distill_failed:{self.SESSION_ID}",
+                 json.dumps({"nights": nights, "last_date": "2026-12-02", "code": "exit_1"})),
+            )
+        conn.commit()
+        conn.close()
+        config = load_config(root / "missing.toml", overrides={
+            "storage": {"db_path": str(db_path), "memory_root": str(root / "memory")}})
+        return root, config
+
+    def _gauge_lines(self, text):
+        return [line for line in text.splitlines() if line.startswith(self.GAUGE + " ")]
+
+    def test_gauge_counts_skipped_sessions(self):
+        root, config = self._store(nights=2)
+        text = metrics.collect_metrics(root / "run.json", config=config)
+        self.assertEqual(self._gauge_lines(text), [f"{self.GAUGE} 1"])
+        self.assertIn(f"# TYPE {self.GAUGE} gauge", text)
+        self.assertNotIn(self.SESSION_ID, text)
+
+    def test_gauge_is_zero_without_skips(self):
+        root, config = self._store(nights=1)
+        text = metrics.collect_metrics(root / "run.json", config=config)
+        self.assertEqual(self._gauge_lines(text), [f"{self.GAUGE} 0"])
+
+    def test_gauge_is_absent_without_a_database(self):
+        from config import load_config
+
+        root = Path(tempfile.mkdtemp(prefix="dream-metrics-skipped-"))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        config = load_config(root / "missing.toml", overrides={"storage": {"db_path": str(root / "missing.db")}})
+        text = metrics.collect_metrics(root / "run.json", config=config)
+        self.assertNotIn(self.GAUGE, text)
+
+
 if __name__ == "__main__":
     unittest.main()

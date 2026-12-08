@@ -4,6 +4,7 @@ Per-session distillation through the provider configured for the distill stage.
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import hashlib
 import sqlite3
@@ -295,6 +296,62 @@ def _drop_unchanged_local_routes(conn: sqlite3.Connection, rows: list, stage: di
     return kept
 
 
+MAX_FAILED_NIGHTS = 2
+FAILED_KEY_PREFIX = "distill_failed:"
+
+
+def _today() -> dt.date:
+    return dt.date.today()
+
+
+def _failure_record(value: str | None) -> dict:
+    try:
+        record = json.loads(value or "")
+    except ValueError:
+        return {}
+    if not isinstance(record, dict) or type(record.get("nights")) is not int:
+        return {}
+    return record
+
+
+def record_distill_failure(conn: sqlite3.Connection, session_id: str, code: str) -> int:
+    key = FAILED_KEY_PREFIX + session_id
+    row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+    record = _failure_record(row[0] if row else None)
+    today = _today().isoformat()
+    nights = record.get("nights", 0)
+    if record.get("last_date") != today:
+        nights += 1
+    conn.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+        (key, json.dumps({"nights": nights, "last_date": today, "code": code[:80]})),
+    )
+    conn.commit()
+    return nights
+
+
+def clear_distill_failure(conn: sqlite3.Connection, session_id: str) -> None:
+    conn.execute("DELETE FROM meta WHERE key=?", (FAILED_KEY_PREFIX + session_id,))
+    conn.commit()
+
+
+def skipped_sessions(conn: sqlite3.Connection) -> list[tuple[str, int, str, str]]:
+    """Sessions past the failed-night limit: (session_id, nights, last_date, code)."""
+    skipped = []
+    for key, value in conn.execute(
+        "SELECT key, value FROM meta WHERE substr(key, 1, ?) = ? ORDER BY key",
+        (len(FAILED_KEY_PREFIX), FAILED_KEY_PREFIX),
+    ).fetchall():
+        record = _failure_record(value)
+        if record.get("nights", 0) < MAX_FAILED_NIGHTS:
+            continue
+        session_id = key[len(FAILED_KEY_PREFIX):]
+        if conn.execute("SELECT 1 FROM sessions WHERE session_id=?", (session_id,)).fetchone() is None:
+            continue
+        skipped.append((session_id, record["nights"], str(record.get("last_date", "")), str(record.get("code", ""))))
+    return skipped
+
+
 def sessions_needing_distill(
     conn: sqlite3.Connection,
     min_chars: int = 500,
@@ -302,6 +359,7 @@ def sessions_needing_distill(
     config: DreamConfig | None = None,
     refresh_config: bool = False,
     model: str | None = None,
+    only_skipped: bool = False,
 ) -> list[tuple[str, int]]:
     cfg = config or load_config()
     stage = cfg.stage("distill")
@@ -341,4 +399,6 @@ def sessions_needing_distill(
     rows = conn.execute(sql, params).fetchall()
     if current_route is not None:
         rows = _drop_unchanged_local_routes(conn, rows, stage, current_route)
-    return [(r[0], r[1]) for r in rows if r[0] not in excluded_sessions]
+    skipped = {row[0] for row in skipped_sessions(conn)}
+    return [(r[0], r[1]) for r in rows
+            if r[0] not in excluded_sessions and (r[0] in skipped) == only_skipped]
