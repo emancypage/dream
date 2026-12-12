@@ -74,7 +74,10 @@ Return concise stage results. Preserve exact provider, authentication, schema, c
 
 ## Recall approved memory
 
-Before a task that touches a project, a user preference or a past decision, query Dream:
+Before a task that touches a project, a user preference or a past decision, query Dream.
+Write every agent-initiated `recall_search` or `dream recall` query in English, even
+when the user writes in another language. Translate the search terms and keep project
+names, code identifiers, issue keys and paths unchanged. Reply in the user's language.
 
 ```bash
 dream recall 'postgres migration rollback policy'
