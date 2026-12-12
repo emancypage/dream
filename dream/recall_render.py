@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 
@@ -63,13 +64,31 @@ def neutralize_forged_headers(text: str) -> str:
     return "".join("\\" + line if _FORGED_HEADER.match(_folded_prefix(line)) else line for line in lines)
 
 
-def make_excerpt(text: str, normalized_query: str, max_codepoints: int) -> str:
+def _distilled_text(text: str) -> str:
+    try:
+        notes = json.loads(text)
+    except (json.JSONDecodeError, RecursionError):
+        return ""
+    if isinstance(notes, dict):
+        items = [notes.get("summary")]
+        for group in notes.values():
+            if isinstance(group, list):
+                items.extend(group)
+    else:
+        items = notes
+    return "\n".join(item.strip() for item in items if isinstance(item, str) and item.strip())
+
+
+def make_excerpt(text: str, normalized_query: str, max_codepoints: int, *, whole_notes: bool = False) -> str:
     if max_codepoints <= 0:
         return ""
     value = scrub_text(text, __import__("pathlib").Path.home()).strip()
     if len(value) <= max_codepoints:
         return value
-    chunks = [chunk.strip() for chunk in _BOUNDARY.split(value) if chunk.strip()]
+    parts = value.splitlines() if whole_notes else _BOUNDARY.split(value)
+    chunks = [chunk for part in parts if (chunk := part.strip()) and len(chunk) <= max_codepoints]
+    if not chunks:
+        return "" if whole_notes else value[:max_codepoints].rstrip()
     terms = set(query_terms(normalized_query))
     ordered = sorted(
         enumerate(chunks),
@@ -83,9 +102,7 @@ def make_excerpt(text: str, normalized_query: str, max_codepoints: int) -> str:
             continue
         selected.append(chunk)
         used += extra
-    if not selected:
-        return value[:max_codepoints].rstrip()
-    return " ".join(selected)
+    return ("\n" if whole_notes else " ").join(selected)
 
 
 def _block_header(doc) -> str:
@@ -146,16 +163,18 @@ def _render_blocks(candidates, budget_codepoints: int, query_text: str, *,
         remaining = budget_codepoints - used - (2 if blocks else 0) - len(header)
         if remaining <= 0:
             continue
-        # Forged lines are escaped before excerpting, because the excerpt joins
-        # chunks with spaces and would move a forged line start mid-line, and
-        # again after it, because a chunk the excerpt puts first starts a line.
-        # Each escape adds one code point. The total budget check runs after
-        # escaping, so an over-budget block is dropped, never truncated.
         cap = min(excerpt_codepoints, remaining)
         excerpt = excerpt_cache.get((doc.id, cap)) if excerpt_cache is not None else None
         if excerpt is None:
-            source_text = neutralize_forged_headers(candidate.scrubbed_excerpt or doc.text)
-            excerpt = neutralize_forged_headers(make_excerpt(source_text, query_text, cap))
+            structured = doc.source_kind == "distilled_summary" and doc.text.startswith(("{", "["))
+            # Scrubbing serialized values can consume the closing quote. Decode first, then scrub in make_excerpt.
+            source_text = _distilled_text(doc.text) if structured else candidate.scrubbed_excerpt or doc.text
+            # A line can move into or out of first position during excerpt selection.
+            source_text = neutralize_forged_headers(source_text)
+            excerpt = make_excerpt(source_text, query_text, cap, whole_notes=structured)
+            if structured and source_text and not excerpt and cap == excerpt_codepoints:
+                excerpt = make_excerpt(source_text, query_text, cap)
+            excerpt = neutralize_forged_headers(excerpt)
             if excerpt_cache is not None:
                 excerpt_cache[(doc.id, cap)] = excerpt
         block = header + excerpt
