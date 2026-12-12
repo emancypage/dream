@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.3.0](https://github.com/emancypage/dream/compare/v0.2.0...v0.3.0) (2026-12-12)
+
+
+### Features
+
+* evaluate delivered recall facts and agent query behavior ([f9589ec](https://github.com/emancypage/dream/commit/f9589ec8c23acd58b4026fcf3a3a461c233960e0))
+* evaluate delivered recall facts and agent query behavior ([c692ae7](https://github.com/emancypage/dream/commit/c692ae7eccd3efe4e1906bb3f7882cbb674838f4))
+* skip sessions that fail distill on two nights ([4c554ef](https://github.com/emancypage/dream/commit/4c554efa0240d50d8e48c988c37ff9764b8aa087))
+* skip sessions that fail distill on two nights ([f417cae](https://github.com/emancypage/dream/commit/f417cae4fe06a3f199f0280ba0de78c76e686c32))
+
+
+### Bug Fixes
+
+* leave retention-excluded sessions out of the distill skip count ([9de1898](https://github.com/emancypage/dream/commit/9de18985207e0fa6f5312a75bafc7dcbcb897a97))
+* let --retry-skipped reach sessions skipped in --refresh runs ([528d529](https://github.com/emancypage/dream/commit/528d529e8c4344a0ef14c4b356695d64b1abfde9))
+* render distilled memories as readable notes and guide agents to query in English ([0c7ff2c](https://github.com/emancypage/dream/commit/0c7ff2c288c86e62c5b8bcb7dab4b3151a2bc06e))
+* render distilled recall as notes and guide agents to query in English ([c5b8859](https://github.com/emancypage/dream/commit/c5b885918bcb223b6b8c21c53a1d3f9f86799c76))
+
 ## [0.2.0](https://github.com/emancypage/dream/compare/v0.1.1...v0.2.0) (2026-11-22)
 
 
