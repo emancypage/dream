@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0](https://github.com/emancypage/dream/compare/v0.3.0...v0.4.0) (2026-12-13)
+
+
+### Features
+
+* add opt-in hybrid memory recall with calibrated reranking ([649247a](https://github.com/emancypage/dream/commit/649247a92de4faf698b0fd29e511d45fd4832515))
+* add opt-in hybrid memory recall with calibrated reranking ([7c44b31](https://github.com/emancypage/dream/commit/7c44b31679b767e377ccd4abc00f6d64a96b5ff7))
+
 ## [0.3.0](https://github.com/emancypage/dream/compare/v0.2.0...v0.3.0) (2026-12-12)
 
 
