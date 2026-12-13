@@ -937,8 +937,7 @@ def test_a_session_start_counts_the_blocks_it_delivered_not_everything_it_select
     payload = json.loads(marker.read_text(encoding="utf-8"))
     assert len(payload["selected_ids"]) == 61 and 0 < len(shown) < 61
     assert payload["delivered_ids"] == shown
-    # The prompt path still excludes everything session start selected, as before.
-    assert successful_session_start_ids("sess-1") == frozenset(payload["selected_ids"])
+    assert successful_session_start_ids("sess-1") == frozenset(shown)
 
     conn = dream.open_db(db_path)
     now = dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=25)

@@ -22,10 +22,11 @@ class RetentionPolicy:
     session_ids: tuple[str, ...] = ()
 
     def excludes(self, *, source_path="", project_slug=None, text="") -> bool:
+        folded = text.casefold() if self.text_markers else ""
         return (
             str(Path(source_path)) in self.memory_paths
             or (project_slug is not None and project_slug in self.project_slugs)
-            or any(marker.casefold() in text.casefold() for marker in self.text_markers)
+            or any(marker.casefold() in folded for marker in self.text_markers)
         )
 
     def excludes_memory_path(self, memory_root: Path, source_path: str) -> bool:

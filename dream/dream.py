@@ -1534,7 +1534,7 @@ def _cmd_curate_configured(args: argparse.Namespace, conn, memory_root: Path, ro
     return 1 if totals["failed"] or totals["unsafe"] else 0
 
 
-def _embed_after_curation(args: argparse.Namespace, memory_root: Path) -> None:
+def _embed_after_curation(args: argparse.Namespace, memory_root: Path) -> int:
     """The nightly embed step after curation, the last stage that changes recall documents.
 
     Distillation and accepted suggestions synchronize the recall index without
@@ -1542,23 +1542,28 @@ def _embed_after_curation(args: argparse.Namespace, memory_root: Path) -> None:
     this embeds what changed since ingest. It synchronizes first, as ingest
     and ``dream embed`` do, so a retention exclusion added since the last sync
     removes its documents before any text leaves the process; a failed sync
-    embeds nothing. Nothing is opened when the embedder is off; any failure
-    prints one line and leaves curation's result alone.
+    embeds nothing. A failed opt-in chunk build must be visible to the nightly runner.
     """
     if getattr(args, "dry_run", False) or not Path(args.db).exists():
-        return
+        return 0
+    settings = args.config.recall_settings()
+    chunks = settings.enabled and settings.hybrid.mode != "off"
     try:
         embedder, problem = configured_embedder(args.config)
-        if embedder is None and problem is None:
-            return
+        if embedder is None and problem is None and not chunks:
+            return 0
         conn = open_db(args.db)
     except Exception as e:
         print(f"recall embed skipped: {type(e).__name__}: {e}", file=sys.stderr)
-        return
+        return int(chunks)
     try:
         if _sync_recall_documents(conn, memory_root,
                                   constitution_path=args.config.data["character"]["constitution_path"]):
             _embed_recall_documents(conn, args.config)
+            if chunks:
+                return _build_chunks(conn, args.config)
+            return 0
+        return int(chunks)
     finally:
         conn.close()
 
@@ -1581,8 +1586,8 @@ def cmd_suggestions(args: argparse.Namespace) -> int:
             print(f"curation error: {type(exc).__name__}: {exc}", file=sys.stderr)
             return 1
         result = _cmd_curate_configured(args, conn, memory_root, rows)
-        _embed_after_curation(args, memory_root)
-        return result
+        index_status = _embed_after_curation(args, memory_root)
+        return result or index_status
 
     conn = open_db_readonly(args.db) if args.suggestions_cmd == "list" else open_db(args.db)
     rows = _pending_suggestions(conn)
@@ -1900,6 +1905,33 @@ def cmd_preflight(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def _build_chunks(conn, config) -> int:
+    from recall_pipeline import rebuild
+
+    try:
+        counters = rebuild(conn, config)
+    except Exception as exc:
+        print(f"Chunk index incomplete: {type(exc).__name__}", file=sys.stderr)
+        return 1
+    print(json.dumps(counters, sort_keys=True))
+    return 0
+
+
+def cmd_index_chunks(args: argparse.Namespace) -> int:
+    settings = args.config.recall_settings()
+    if not settings.enabled or settings.hybrid.mode == "off":
+        print("Chunk recall is disabled", file=sys.stderr)
+        return 2
+    conn = open_db(args.db)
+    try:
+        if not _sync_recall_documents(conn, args.config.memory_root,
+                                      constitution_path=args.config.data["character"]["constitution_path"]):
+            return 1
+        return _build_chunks(conn, args.config)
+    finally:
+        conn.close()
+
+
 def cmd_embed(args: argparse.Namespace) -> int:
     embedder, problem = configured_embedder(args.config)
     if problem:
@@ -1943,8 +1975,17 @@ def cmd_recall_eval(args: argparse.Namespace) -> int:
     if problem:
         print(f"recall-eval: embedder misconfigured, reporting lexical only: {problem}", file=sys.stderr)
     conn = _open_ephemeral_eval_db()
-    report = evaluate_fixture_file(args.fixtures, conn, args.config.recall_settings(), embedder=embedder)
-    conn.close()
+    settings = args.config.recall_settings()
+    try:
+        if settings.hybrid.mode != "off":
+            report = evaluate_fixture_file(args.fixtures, conn, settings, chunk_config=args.config)
+        else:
+            report = evaluate_fixture_file(args.fixtures, conn, settings, embedder=embedder)
+    except (ValueError, RuntimeError) as exc:
+        print(f"recall-eval: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        conn.close()
     result = report.to_dict()
     if getattr(args, "by_language", False):
         result["breakdown"] = report.breakdown_dict()
@@ -2108,7 +2149,8 @@ def cmd_context(args: argparse.Namespace) -> int:
         query = parse_hook_payload(event_name, payload)
         settings = args.config.recall_settings()
         conn = open_db_readonly(args.db)
-        excluded = successful_session_start_ids(query.session_id) if args.context_cmd == "prompt" else frozenset()
+        hybrid_enabled = settings.hybrid.mode != "off"
+        excluded = successful_session_start_ids(query.session_id, chunks=hybrid_enabled) if args.context_cmd == "prompt" else frozenset()
         query = query.__class__(
             query.query_text, query.session_id, query.hook_event, query.cwd,
             query.repository_roots,
@@ -2120,10 +2162,8 @@ def cmd_context(args: argparse.Namespace) -> int:
             if not explain:
                 print(hook_success_json(event_name, ""))
             return 0
-        use_hook_state = query.hook_event != "prompt" or settings.first_prompt_only
+        use_hook_state = not explain and (query.hook_event != "prompt" or settings.first_prompt_only)
         if use_hook_state and not (attempt_token := claim_hook_event(query.session_id, query.hook_event)):
-            if explain:
-                print(json.dumps({"candidate_count": 0, "selected_count": 0, "fallback_reason": "duplicate-or-running"}, separators=(",", ":")))
             return 0
         # Building the embedder contacts nothing; an unusable one means lexical recall.
         embedder, embedder_problem = configured_embedder(args.config)
@@ -2167,10 +2207,17 @@ def cmd_context(args: argparse.Namespace) -> int:
         )
         character_diagnostic = character_diagnostic or budget_diagnostic
         if attempt_token is not None:
-            # selected_ids keeps the prompt-path exclusion as before; usage counts
-            # only the blocks that reached the agent (delivered_ids).
-            finish_hook_event(query.session_id, query.hook_event, succeeded=True, selected_ids=[candidate.document.id for candidate in result.selected], attempt_token=attempt_token,
-                              delivered_ids=delivered_ids(result.selected, combined_context))
+            delivered_chunks = None
+            if event_name == "SessionStart" and hybrid_enabled:
+                from recall_hook_state import delivered_chunk_ids
+                delivered_chunks = delivered_chunk_ids(result.selected, combined_context, result.rendered_context)
+            finish_hook_event(
+                query.session_id, query.hook_event, succeeded=True,
+                selected_ids=[candidate.document.id for candidate in result.selected],
+                attempt_token=attempt_token,
+                delivered_ids=delivered_ids(result.selected, combined_context),
+                delivered_chunk_ids=delivered_chunks,
+            )
         if explain:
             print(json.dumps({
                 "candidate_ids": [candidate.document.id for candidate in result.selected],
@@ -2391,6 +2438,9 @@ def main(argv: list[str] | None = None) -> int:
 
     ppre = sub.add_parser("preflight", help="Check configured provider executables and auth")
     ppre.set_defaults(func=cmd_preflight)
+
+    pchunks = sub.add_parser("index-chunks", help="Build or resume the local chunk index")
+    pchunks.set_defaults(func=cmd_index_chunks)
 
     pemb = sub.add_parser("embed", help="Store recall embeddings with the configured local embedder")
     pemb.add_argument("--refresh", action="store_true",

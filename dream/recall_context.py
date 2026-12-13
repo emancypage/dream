@@ -266,6 +266,17 @@ def _run_context(conn, query: RecallQuery, settings, explain: bool = False, *, e
                  ) -> tuple[RecallResult, tuple[RecallCandidate, ...]]:
     """``run_context`` plus the selected candidates whose block was rendered."""
     started = time.perf_counter()
+    if settings.hybrid.mode != "off":
+        if query.hook_event.startswith("session-start"):
+            settings = with_adapters(settings, embedder=False, reranker=False)
+        else:
+            from recall_pipeline import allowed_documents, execute
+            from recall_observability import record
+
+            result, shown = execute(conn, query, settings.hybrid, limit=limit,
+                                    allowed=allowed_documents(memory_root, constitution_path, kinds))
+            record(settings, result)
+            return result, shown
     policy = load_retention_policy(memory_root)
     is_constitution = constitution_guard(memory_root, constitution_path)
     # The recent pool and the ranked candidates check many of the same
@@ -606,6 +617,9 @@ def recall_preflight(config, db_path) -> list[tuple[str, bool, str]]:
             names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type IN ('table','virtual table')")}
             ready = {"recall_documents", "recall_documents_fts", "recall_events"}.issubset(names)
             checks.append(("recall.index", ready, "recall schema present" if ready else "recall schema incomplete"))
+            if config.recall_settings().hybrid.mode != "off":
+                from recall_pipeline import preflight
+                checks.append(("recall.hybrid", *preflight(conn, config.recall_settings())))
             conn.close()
         except sqlite3.Error as exc:
             checks.append(("recall.index", False, str(exc)))

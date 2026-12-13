@@ -705,7 +705,8 @@ def test_rows_indexed_before_path_text_existed_are_backfilled_without_an_fts_reb
     assert {value[0] for value in _path_texts(conn).values()} == {None}
     triggers = [row[0] for row in conn.execute(
         "SELECT sql FROM sqlite_master WHERE type='trigger' AND tbl_name='recall_documents'")]
-    assert len(triggers) == 2 and not any("path_text" in sql for sql in triggers)
+    assert sum("recall_documents_fts" in sql for sql in triggers) == 2
+    assert not any("path_text" in sql for sql in triggers)
 
     def no_rebuild(_conn):
         raise AssertionError("an unchanged store must not rebuild the FTS index")

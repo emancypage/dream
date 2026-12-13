@@ -230,6 +230,65 @@ CREATE TRIGGER IF NOT EXISTS recall_documents_ad AFTER DELETE ON recall_document
             old.source_updated_at, old.indexed_at, old.source_version);
 END;
 
+CREATE TABLE IF NOT EXISTS recall_chunk_generations (
+    generation      TEXT PRIMARY KEY,
+    chunk_version   TEXT NOT NULL,
+    snapshot        TEXT NOT NULL,
+    fingerprint     TEXT NOT NULL,
+    dimension       INTEGER NOT NULL CHECK(dimension >= 0),
+    active          INTEGER NOT NULL DEFAULT 0 CHECK(active IN (0, 1))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS one_active_chunk_generation
+    ON recall_chunk_generations(active) WHERE active=1;
+
+CREATE TABLE IF NOT EXISTS recall_chunks (
+    rowid           INTEGER PRIMARY KEY,
+    generation      TEXT NOT NULL REFERENCES recall_chunk_generations(generation),
+    id              TEXT NOT NULL,
+    document_id     TEXT NOT NULL,
+    revision        TEXT NOT NULL,
+    position        INTEGER NOT NULL,
+    section         TEXT NOT NULL,
+    text            TEXT NOT NULL,
+    search_text     TEXT NOT NULL,
+    vector          BLOB,
+    UNIQUE (generation, id)
+);
+
+CREATE INDEX IF NOT EXISTS chunk_parent ON recall_chunks(document_id);
+CREATE INDEX IF NOT EXISTS chunk_generation ON recall_chunks(generation);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS recall_chunks_fts USING fts5(
+    search_text,
+    content='recall_chunks',
+    content_rowid='rowid',
+    tokenize='unicode61 remove_diacritics 2'
+);
+
+CREATE TRIGGER IF NOT EXISTS chunk_index_remove AFTER DELETE ON recall_chunks
+WHEN (SELECT active FROM recall_chunk_generations WHERE generation=old.generation)=1
+BEGIN
+    INSERT INTO recall_chunks_fts(recall_chunks_fts, rowid, search_text)
+    VALUES ('delete', old.rowid, old.search_text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS chunk_index_parent_remove AFTER DELETE ON recall_documents
+BEGIN
+    DELETE FROM recall_chunks WHERE document_id=old.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS chunk_index_parent_update
+AFTER UPDATE OF id, content_sha256, source_kind, trust_level, project_slug, source_path,
+                source_version, source_updated_at ON recall_documents
+WHEN old.id IS NOT new.id OR old.content_sha256 IS NOT new.content_sha256
+    OR old.source_kind IS NOT new.source_kind OR old.trust_level IS NOT new.trust_level
+    OR old.project_slug IS NOT new.project_slug OR old.source_path IS NOT new.source_path
+    OR old.source_version IS NOT new.source_version OR old.source_updated_at IS NOT new.source_updated_at
+BEGIN
+    DELETE FROM recall_chunks WHERE document_id=old.id;
+END;
+
 -- How often automatic recall delivered each document, harvested by `dream ingest`
 -- from the hook lifecycle markers (hooks are read-only and never write here).
 -- Keyed by the stable recall document ID, so usage survives edits to a file.

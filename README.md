@@ -152,6 +152,77 @@ preflight check and the recall diagnostics name the problem. The dense list reac
 `dream recall-calibrate --mode lexical_plus_embedder --apply` has stored a
 threshold for the current model and dimension.
 
+### Local chunk recall (experimental, off by default)
+
+Set `recall.hybrid.mode` to `off` to keep document retrieval. The optional
+chunk index splits approved Markdown by section, list and table and decodes
+structured summaries before splitting. Search uses the project and section
+as context. Results cite the original document ID, so `recall_get` and usage
+tracking continue to refer to the full source. Raw transcripts are excluded.
+
+| Mode | Retrieval |
+|---|---|
+| `bm25` | FTS5 lexical retrieval over chunks |
+| `dense` | Exact cosine scan over local vectors, for evaluation |
+| `hybrid` | Rank fusion of up to 50 eligible results from each list |
+| `rerank` | Hybrid retrieval followed by a local cross-encoder on 10 or 20 pairs |
+
+Fusion uses weighted reciprocal rank fusion with a rank offset of one.
+The dense list has twice the weight of the lexical list. BM25 can put an
+exact match on the cross-encoder shortlist even when it misses the top 50
+dense hits. In hybrid mode the strongest cosine must pass calibration.
+In rerank mode the score is the product of the cosine mapped to [0, 1]
+and the sigmoid of the cross-encoder logit divided by four. A lexical-only
+candidate has neutral cosine (zero) for that calculation.
+
+A query needs one positive score at or above the calibrated threshold.
+The strongest fragment comes first. Other fragments must reach 90% of
+that score in hybrid mode or 75% in rerank mode. Only the first three
+positions can include supporting fragments below the absolute threshold.
+Old fusion thresholds are invalid. Recalibrate before enabling either mode.
+
+Use the [offline procedure](tools/README.md#local-chunk-experiment) with a
+private copy before enabling the feature. Install `requirements-hybrid.txt`
+in the Python environment that runs Dream for vector modes. Supply local,
+self-contained ONNX exports with embedded weights and a matching
+`tokenizer.json` in each directory. The encoder must return `last_hidden_state`
+for multilingual E5 small (384 dimensions) or BGE-M3 (1024). The mMARCO
+reranker must return one logit per pair. Dream never downloads these models.
+
+```toml
+[recall.hybrid]
+mode = "rerank"
+encoder = "e5"
+encoder_dir = "/absolute/path/to/encoder"
+reranker_dir = "/absolute/path/to/reranker"
+rerank_top_k = 10
+timeout_seconds = 2.8
+calibration_path = "/absolute/path/to/thresholds.json"
+```
+
+After an accepted evaluation, `dream index-chunks` synchronizes sources and
+builds the index. The nightly curation step also resumes an enabled build.
+Each completed batch is durable. A new generation becomes active in one
+transaction after verification. Revisions and exclusions invalidate stale
+fragments immediately on sync. SQLite readers may defer briefly during a
+write if a WAL checkpoint is blocked. Run `dream preflight` and reconnect
+MCP clients after changing the installation.
+
+Session start uses no model. Prompts and explicit agent searches keep the
+original scrubbed query, including diacritics. Each route uses its own
+threshold for the current model, ranking, chunk version and context budget.
+A failed reranker can use calibrated hybrid search. If vectors are unavailable,
+hybrid search can use calibrated BM25. Without a usable threshold the result
+is empty. Recalibrate after changing model weights, tokenization, top-k or
+budget. The optional path records bounded aggregate metrics next to the
+diagnostic file, including recent p95, counts and fallback reasons. No
+question or passage text is written to that file.
+
+To roll back, set `mode = "off"` and restart long-lived MCP clients. No
+restore of the memory database is needed. This setting does not delete the
+derived index. Keep `recall.embedder` off during a local-only experiment,
+as it is a separate document adapter with its own network settings.
+
 ## Pause and resume
 
 ```bash

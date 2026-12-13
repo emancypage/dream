@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Any
 
-from recall_types import AdapterSettings, RecallSettings
+from recall_types import AdapterSettings, HybridSettings, RecallSettings
 
 
 ROOT = Path(__file__).resolve().parent
@@ -38,6 +38,7 @@ _RECALL_KEYS = {
     "embedder",
     "reranker",
     "usage_tie_break",
+    "hybrid",
 }
 _RECALL_BOOL_KEYS = {"enabled", "install_hooks", "allow_raw_transcript_prompt", "first_prompt_only", "usage_tie_break"}
 _RECALL_BUDGET_KEYS = {
@@ -142,6 +143,7 @@ class DreamConfig:
             **{key: recall.get(key, _RECALL_DEFAULTS[key]) for key in _RECALL_DEFAULTS},
             embedder=self._adapter_settings("embedder", recall),
             reranker=self._adapter_settings("reranker", recall),
+            hybrid=HybridSettings(**recall.get("hybrid", {})),
         )
 
     def consolidate_settings(self) -> ConsolidateSettings:
@@ -378,6 +380,23 @@ def _validate_recall(recall: Any, optional_errors: list[str]) -> None:
         value = recall.get(key)
         if key in recall and (not isinstance(value, str) or not value):
             raise ConfigError(f"recall.{key} must be a non-empty string")
+    hybrid = recall.get("hybrid", {})
+    if not isinstance(hybrid, dict):
+        raise ConfigError("recall.hybrid must be a table")
+    _unknown_keys("recall.hybrid", hybrid, set(vars(HybridSettings())))
+    options = HybridSettings(**hybrid)
+    if options.mode not in ("off", "bm25", "dense", "hybrid", "rerank"):
+        raise ConfigError("invalid recall.hybrid.mode")
+    if options.encoder not in ("e5", "bge-m3"):
+        raise ConfigError("invalid recall.hybrid.encoder")
+    if type(options.rerank_top_k) is not int or options.rerank_top_k not in (10, 20):
+        raise ConfigError("recall.hybrid.rerank_top_k must be 10 or 20")
+    if type(options.timeout_seconds) not in (int, float) or not 0 < options.timeout_seconds <= 3:
+        raise ConfigError("recall.hybrid.timeout_seconds must be in (0, 3]")
+    for key in ("encoder_dir", "reranker_dir", "calibration_path"):
+        value = getattr(options, key)
+        if not isinstance(value, str) or (value and not Path(value).expanduser().is_absolute()):
+            raise ConfigError(f"recall.hybrid.{key} must be an absolute path")
     for name in ("embedder", "reranker"):
         if name in recall:
             _validate_adapter_table(name, recall[name], optional_errors)

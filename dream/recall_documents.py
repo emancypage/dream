@@ -20,10 +20,13 @@ import json
 import os
 import sqlite3
 import uuid
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
+from recall_chunk_index import preserve_unchanged_chunks
 from recall_embeddings import embedding_text, has_vector_blob, store_vector
 from recall_query import document_path_text
+from recall_types import RecallDocument
 from retention_policy import load_retention_policy
 
 # One fixed namespace for every stable document ID, regardless of source kind.
@@ -413,7 +416,11 @@ def synchronize_recall_documents(
 
     with conn:
         for row in changed:
-            _upsert_document(conn, row, indexed_at)
+            preservation = nullcontext()
+            if row["id"] in existing:
+                preservation = preserve_unchanged_chunks(conn, RecallDocument(indexed_at=indexed_at, **row))
+            with preservation:
+                _upsert_document(conn, row, indexed_at)
         for doc_id in stale_ids:
             conn.execute("DELETE FROM recall_documents WHERE id=?", (doc_id,))
         _backfill_path_text(conn)
