@@ -107,6 +107,16 @@ calibration_path = "~/.config/dream/recall-calibration.json"
 # shows no regression; harvesting and audit annotations do not depend on it.
 usage_tie_break = false
 
+[recall.hybrid]
+# Opt in only after offline calibration. Local ONNX directories contain a tokenizer and one model.
+mode = "off"
+encoder = "e5"
+encoder_dir = ""
+reranker_dir = ""
+calibration_path = ""
+rerank_top_k = 10
+timeout_seconds = 2.8
+
 [recall.embedder]
 enabled = false
 type = "none"

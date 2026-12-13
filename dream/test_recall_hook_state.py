@@ -22,15 +22,34 @@ def test_prompt_event_is_deduplicated_after_success(tmp_path, monkeypatch):
     assert not claim_hook_event("session-1", "prompt")
 
 
-def test_session_start_sources_are_distinct_and_excluded_ids_are_collected(tmp_path, monkeypatch):
+def test_exclusions_include_only_successful_session_start_deliveries(tmp_path, monkeypatch):
+    monkeypatch.setenv("DREAM_RECALL_STATE_ROOT", str(tmp_path))
+
+    assert claim_hook_event("session-1", "session-start:startup")
+    finish_hook_event("session-1", "session-start:startup", succeeded=True, selected_ids=["doc-1", "unshown"],
+                      delivered_ids=["doc-1"], delivered_chunk_ids=["chunk-1"])
+    assert claim_hook_event("session-1", "session-start:compact")
+    finish_hook_event("session-1", "session-start:compact", succeeded=True, selected_ids=["doc-2"],
+                      delivered_ids=["doc-2"], delivered_chunk_ids=["chunk-2"])
+    assert claim_hook_event("session-1", "session-start:resume")
+    finish_hook_event("session-1", "session-start:resume", succeeded=False, delivered_ids=["failed-doc"],
+                      delivered_chunk_ids=["failed-chunk"])
+    assert claim_hook_event("session-1", "prompt")
+    finish_hook_event("session-1", "prompt", succeeded=True, delivered_ids=["prompt-doc"],
+                      delivered_chunk_ids=["prompt-chunk"])
+
+    assert successful_session_start_ids("session-1") == frozenset({"doc-1", "doc-2"})
+    assert successful_session_start_ids("session-1", chunks=True) == frozenset({"chunk-1", "chunk-2"})
+
+
+def test_selection_without_a_delivery_does_not_create_exclusions(tmp_path, monkeypatch):
     monkeypatch.setenv("DREAM_RECALL_STATE_ROOT", str(tmp_path))
 
     assert claim_hook_event("session-1", "session-start:startup")
     finish_hook_event("session-1", "session-start:startup", succeeded=True, selected_ids=["doc-1"])
-    assert claim_hook_event("session-1", "session-start:compact")
-    finish_hook_event("session-1", "session-start:compact", succeeded=True, selected_ids=["doc-2"])
 
-    assert successful_session_start_ids("session-1") == frozenset({"doc-1", "doc-2"})
+    assert not successful_session_start_ids("session-1")
+    assert not successful_session_start_ids("session-1", chunks=True)
 
 
 def test_failed_and_stale_events_can_retry_once(tmp_path, monkeypatch):

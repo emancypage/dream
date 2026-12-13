@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Iterable
 
 from recall_events import POLICY_VERSION
+from recall_types import RecallCandidate
 
 
 _RETRY_AFTER = dt.timedelta(seconds=10)
@@ -147,14 +148,18 @@ def claim_hook_event(session_id: str, event: str) -> int | None:
         return attempts
 
 
-def finish_hook_event(session_id: str, event: str, *, succeeded: bool, selected_ids: Iterable[str] = (), error_code: str | None = None, attempt_token: int | None = None,
-                      delivered_ids: Iterable[str] | None = None) -> None:
-    """Record the outcome of a claimed event.
-
-    ``selected_ids`` is the selection (the prompt path excludes a session
-    start's selection); ``delivered_ids``, when given, is the subset whose
-    block reached the agent, which ``dream ingest`` counts as usage.
-    """
+def finish_hook_event(
+    session_id: str,
+    event: str,
+    *,
+    succeeded: bool,
+    selected_ids: Iterable[str] = (),
+    error_code: str | None = None,
+    attempt_token: int | None = None,
+    delivered_ids: Iterable[str] | None = None,
+    delivered_chunk_ids: Iterable[str] | None = None,
+) -> None:
+    """Record the selection and the document or chunk IDs that reached the agent."""
     root = _root()
     _ensure_root(root)
     path = _marker_path(str(session_id), str(event), root)
@@ -178,22 +183,53 @@ def finish_hook_event(session_id: str, event: str, *, succeeded: bool, selected_
         if delivered_ids is not None:
             payload["delivered_ids"] = (
                 [_bounded(value) for value in list(delivered_ids)[:_MAX_SELECTED_IDS]] if succeeded else [])
+        if delivered_chunk_ids is not None:
+            payload["delivered_chunk_ids"] = (
+                [_bounded(value) for value in list(delivered_chunk_ids)[:_MAX_SELECTED_IDS]] if succeeded else [])
         _write_atomic(path, payload)
 
 
-def successful_session_start_ids(session_id: str) -> frozenset[str]:
+def delivered_chunk_ids(candidates: Iterable[RecallCandidate], context: str, rendered: str) -> list[str]:
+    """Find complete chunks of evidence within their respective delivered excerpts."""
+    from recall_chunks import chunk_document
+    from recall_render import RECALL_MARKER, _block_header
+
+    if not rendered:
+        return []
+    if context != rendered:
+        first_header = "\n".join(rendered.split("\n", 2)[:2]) + "\n"
+        start = context.rfind(first_header)
+        if start < 0 or not rendered.startswith(context[start:]):
+            return []
+        context = context[start:]
+
+    delivered = []
+    for candidate in candidates:
+        _, _, remainder = context.partition(_block_header(candidate.document))
+        body = remainder.partition(f"\n\n{RECALL_MARKER}\n")[0]
+        excerpt = " ".join(body.split())
+        if excerpt:
+            delivered.extend(
+                chunk.id for chunk in chunk_document(candidate.document)
+                if " ".join(chunk.text.split()) in excerpt
+            )
+    return delivered
+
+
+def successful_session_start_ids(session_id: str, *, chunks: bool = False) -> frozenset[str]:
     root = _root()
     if not root.is_dir():
         return frozenset()
     session_id = _bounded(session_id)
-    selected: set[str] = set()
+    delivered: set[str] = set()
+    field = "delivered_chunk_ids" if chunks else "delivered_ids"
     for path in root.glob("*.json"):
         payload = _read(path)
         if not payload or payload.get("session_id") != session_id:
             continue
         if payload.get("status") != "succeeded" or not str(payload.get("event", "")).startswith("session-start:"):
             continue
-        values = payload.get("selected_ids")
+        values = payload.get(field)
         if isinstance(values, list):
-            selected.update(_bounded(value) for value in values[:_MAX_SELECTED_IDS])
-    return frozenset(selected)
+            delivered.update(_bounded(value) for value in values[:_MAX_SELECTED_IDS] if isinstance(value, str))
+    return frozenset(delivered)

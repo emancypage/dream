@@ -141,7 +141,7 @@ def _p95(latencies: list[float]) -> float:
     return sorted(latencies)[max(0, int(len(latencies) * 0.95) - 1)] if latencies else 0.0
 
 
-def _run_queries(data: dict, conn, settings: RecallSettings, calibration: dict, embedder=None) -> list[dict]:
+def _run_queries(data: dict, conn, settings: RecallSettings, calibration: dict, embedder=None, *, chunks=None) -> list[dict]:
     """Run every fixture query once and keep per-query evidence for aggregation.
 
     Queries go through the same ``retrieve`` pipeline as the recall hooks,
@@ -157,11 +157,19 @@ def _run_queries(data: dict, conn, settings: RecallSettings, calibration: dict, 
             raise ValueError(f"fixture query language {ALL_LANGUAGES!r} is reserved for the aggregate slice")
         query = _query(item, settings)
         started = time.perf_counter()
-        outcome = retrieve(conn, query, settings, calibration, embedder=embedder, allow_cache_writes=False,
-                           require_calibration=False)
-        fallback = outcome.fallback_reason
-        selected = outcome.selected
-        rendered, delivered = _render_blocks(selected, query.requested_codepoint_budget, query.query_text)
+        if chunks is not None and not query.hook_event.startswith("session-start"):
+            from recall_pipeline import execute
+            result, delivered = execute(conn, query, settings.hybrid, allowed=chunks,
+                                        limit=5 if query.hook_event == "agent-query" else None)
+            fallback = result.diagnostics.fallback_reason
+            selected = result.selected
+            rendered = result.rendered_context
+        else:
+            outcome = retrieve(conn, query, settings, calibration, embedder=embedder, allow_cache_writes=False,
+                               require_calibration=False)
+            fallback = outcome.fallback_reason
+            selected = outcome.selected
+            rendered, delivered = _render_blocks(selected, query.requested_codepoint_budget, query.query_text)
         latency = (time.perf_counter() - started) * 1000
         selected_ids = [candidate.document.id for candidate in selected]
         delivered_ids = [candidate.document.id for candidate in delivered]
@@ -177,7 +185,7 @@ def _run_queries(data: dict, conn, settings: RecallSettings, calibration: dict, 
             "forbidden": len(forbidden.intersection(delivered_ids)),
             "retrieval_ranks": _ranks(selected_ids, relevant),
             "retrieval_forbidden": len(forbidden.intersection(selected_ids)),
-            "duplicates": len(delivered_ids) - len({candidate.document.content_sha256 for candidate in delivered}),
+            "duplicates": len(delivered_ids) - len({c.chunk_id or c.document.content_sha256 for c in delivered}),
             "codepoints": len(rendered),
             "fallback": fallback is not None,
         })
@@ -243,7 +251,7 @@ def _embed_fixture_documents(conn, embedder, settings: RecallSettings):
 
 
 def _evaluate(data: dict, conn, settings: RecallSettings, threshold: float | None = None, *, embedder=None,
-              primary_mode: str = "lexical") -> EvaluationReport:
+              primary_mode: str = "lexical", chunk_config=None) -> EvaluationReport:
     """Run every mode; ``threshold`` applies to ``primary_mode``, which the top-level fields describe."""
     _ensure_documents(conn, data["documents"])
     mode = "lexical"
@@ -252,6 +260,16 @@ def _evaluate(data: dict, conn, settings: RecallSettings, threshold: float | Non
         return {name: {"threshold": threshold}} if threshold is not None and name == primary_mode else {}
 
     outcomes = {mode: _run_queries(data, conn, _lexical_settings(settings), calibration(mode))}
+    if chunk_config is not None:
+        from recall_pipeline import allowed_documents, preflight, rebuild
+        conn.commit()
+        rebuild(conn, chunk_config)
+        ok, reason = preflight(conn, settings)
+        if not ok:
+            raise ValueError(reason)
+        allowed = allowed_documents(chunk_config.memory_root, chunk_config.data["character"]["constitution_path"])
+        primary_mode = settings.hybrid.mode
+        outcomes[primary_mode] = _run_queries(data, conn, _lexical_settings(settings), {}, chunks=allowed)
     if embedder is not None:
         _embed_fixture_documents(conn, embedder, settings)
         outcomes[EMBEDDER_MODE] = _run_queries(data, conn, _embedder_settings(settings), calibration(EMBEDDER_MODE), embedder=embedder)
@@ -280,13 +298,14 @@ def _evaluate(data: dict, conn, settings: RecallSettings, threshold: float | Non
     )
 
 
-def evaluate_fixture_file(path, conn, settings=None, *, embedder=None) -> EvaluationReport:
+def evaluate_fixture_file(path, conn, settings=None, *, embedder=None, chunk_config=None) -> EvaluationReport:
     """Evaluate a fixture against the supplied database.
 
     The report always carries a per-mode, per-language breakdown: ``lexical``,
     plus ``lexical_plus_embedder`` when an embedder is supplied.
     """
-    return _evaluate(_fixture(Path(path)), conn, settings or _default_settings(), embedder=embedder)
+    return _evaluate(_fixture(Path(path)), conn, settings or _default_settings(), embedder=embedder,
+                     chunk_config=chunk_config)
 
 
 def _score(record: EvaluationReport) -> tuple[float, float]:

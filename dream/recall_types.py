@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 
 
 @dataclass(frozen=True)
@@ -26,6 +26,17 @@ class AdapterSettings:
 
 
 @dataclass(frozen=True)
+class HybridSettings:
+    mode: str = "off"
+    encoder: str = "e5"
+    encoder_dir: str = ""
+    reranker_dir: str = ""
+    rerank_top_k: int = 10
+    timeout_seconds: float = 2.8
+    calibration_path: str = ""
+
+
+@dataclass(frozen=True)
 class RecallSettings:
     """Core recall configuration plus its optional adapter settings."""
 
@@ -43,6 +54,7 @@ class RecallSettings:
     reranker: AdapterSettings
     # Recall usage breaks exact ranking ties only when true (off until calibrated).
     usage_tie_break: bool = False
+    hybrid: HybridSettings = HybridSettings()
 
 
 @dataclass(frozen=True)
@@ -84,6 +96,7 @@ class RecallCandidate:
     component_ranks: Mapping[str, int]
     score: float
     best_component_rank: int
+    chunk_id: str = ""
 
 
 class PendingExcerpt:
@@ -138,6 +151,7 @@ class RecallDiagnostics:
     selected_codepoints: int
     elapsed_ms: int
     calibration_version: str | None
+    stages: Mapping[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

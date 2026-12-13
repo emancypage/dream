@@ -160,8 +160,8 @@ def _candidate_names(dir_fd: int) -> list[str]:
 def _counted_ids(payload: dict) -> tuple[str, ...] | None:
     """The IDs a marker counts: its delivered blocks, or its selection when it predates them.
 
-    Hooks record ``selected_ids`` (the selection, which drives the prompt-path
-    exclusion) and ``delivered_ids`` (the blocks that reached the agent).
+    Hooks record ``selected_ids`` (the selection) and ``delivered_ids`` (the
+    document blocks that reached the agent).
     Usage counts delivered blocks; markers written before ``delivered_ids``
     existed fall back to the selection.
     """

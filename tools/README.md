@@ -1,6 +1,6 @@
 # Evaluating Dream recall
 
-Run these developer tools from the repository root. They use the standard library. The lexical comparison makes no model calls. Only the optional Codex probes use live model sessions.
+Run these developer tools from the repository root. The lexical comparison uses the standard library and makes no model calls. Chunk vector experiments use local ONNX models. Only the optional Codex probes use live model sessions.
 
 ## Freeze the inputs
 
@@ -82,3 +82,105 @@ The probe supplies the skill text and selects the channel explicitly. It tests f
 ```bash
 pytest -q -p no:cacheprovider dream/test_recall_benchmark.py
 ```
+
+## Local chunk experiment
+
+Keep one read-only source snapshot with its original lexical calibration.
+The development set, calibration set and test set must use disjoint fact
+families. Remove prior targets, alternate revisions and duplicates from
+target selection. Keep the remaining eligible documents as distractors.
+Reserve whole projects where possible. Manually check the evidence and the
+absence of an answer for negative questions. Never commit the private files.
+
+Use a separate configuration file in the private directory with a fresh
+absolute `[storage].db_path`, the same retention settings and memory root,
+`[recall.hybrid]` as described in the README and an absolute
+`calibration_path` pointing to the eventual thresholds file. Leave the
+document embedder off. Run these commands from a checkout with the optional
+dependencies installed. The build refuses an existing database or the
+default database path. It copies only eligible snapshot documents.
+
+Prepare two files using the `cases` format above. Save the calibration
+cases as `calibration.json` and the separate test set as `test.json`.
+For a blind review, add an `answer` in plain language. Group related test
+cases with the same `fact_group` within each category. Use `conflict`,
+`multi`, `identifier` and `long` for the corresponding categories. Freeze
+the inputs before development, keep the answer key away from tuning and
+record code and model digests before opening it.
+
+```bash
+export PYTHONPATH="$PWD/dream:$PWD/tools"
+export out
+python - <<'PY'
+import os
+from pathlib import Path
+from recall_benchmark import digest, read, save, validate_cases
+from pause_control import is_paused
+if is_paused():
+    raise SystemExit("Dream paused")
+p = Path(os.environ["out"])
+corpus = read(p/"snapshot.json")
+cal = read(p/"calibration.json")["cases"]
+test = read(p/"test.json")["cases"]
+for rows in (cal, test):
+    validate_cases(corpus, rows)
+def targets(rows):
+    return {i for row in rows for i in row["relevant"]}
+if targets(cal) & targets(test):
+    raise SystemExit("shared targets")
+fields = {"question", "pl", "en", "project", "cwd"}
+queries = [{k: v for k,v in c.items() if k in fields or k == "id"} for c in test]
+key = [{k: v for k,v in c.items() if k not in fields} for c in test]
+save(p/"queries.json", queries)
+save(p/"key.json", key)
+save(p/"lock.json", dict(corpus=digest(corpus), inputs=digest(queries),
+                         key=digest(key), calibration=digest(cal), budget=4000))
+PY
+
+experiment=(python tools/hybrid_benchmark.py)
+common=(--config "$out/private.toml" --corpus "$out/snapshot.json")
+"${experiment[@]}" build "${common[@]}"
+"${experiment[@]}" calibrate "${common[@]}" --cases "$out/calibration.json" \
+    --lock "$out/lock.json" --output "$out/thresholds.json"
+```
+
+The cutoff limits false results on calibration negatives. For hybrid and
+rerank modes the limit is 10% for full prompts and 12.5% for agent queries.
+These leave headroom for harder unseen questions. BM25 and dense controls
+use 20%. The agent route pools Polish and English keyword forms. The hook
+uses full Polish questions. Keep the configured budget equal to the frozen
+budget. Report observed rates on the test set separately. The calibration
+limit does not guarantee a test error rate.
+Choose the primary comparison on development data. Only then replay each
+mode once. The D command below uses plain chunk BM25. For the historical
+B-controlled ablation, reproduce B's lexical preprocessing and identifier
+penalty separately and calibrate that control independently. Never use a
+control threshold for production BM25.
+
+```bash
+for variant in D E F G; do
+  "${experiment[@]}" "$variant" "${common[@]}" --cases "$out/queries.json" \
+    --key "$out/key.json" --lock "$out/lock.json" --output "$out/$variant.json"
+done
+```
+
+For A, B and C use `recall_benchmark.py replay` with the respective trusted
+revisions, the same snapshot and the original `test.json`. Use the same
+case fields so all question digests match. The local report API validates
+these digests and case coverage. Set `primary` before the final test.
+
+```python
+from hybrid_report import report, review_sheet
+from recall_benchmark import read, save
+runs = {v: read(p / f"{v}.json") for v in "ABCDEFG"}
+cases = read(p / "test.json")["cases"]
+save(p / "blind.json", review_sheet(runs, cases, primary=primary))
+save(p / "scores.json", report(runs, cases, primary=primary, holdout=reserved_ids))
+```
+
+Review question and passage pairs without provenance or variant names.
+Change only `verdict` and pass the sheet to `report(..., reviews=sheet)`.
+Keep the first scores too. Check the original sources for conflicting or
+outdated claims. Report any fallback and measure cold start separately
+from a warm process. A benchmark hit requires complete evidence in the
+final rendered context. It does not measure a downstream generated answer.

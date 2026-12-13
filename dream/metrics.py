@@ -376,15 +376,38 @@ def _distill_skipped_lines(conn: sqlite3.Connection, memory_root: Path) -> list[
     ]
 
 
+def _recall_index_lines(conn: sqlite3.Connection) -> list[str]:
+    try:
+        active, staged, pending = conn.execute(
+            """
+            SELECT COUNT(*) FILTER (WHERE g.active=1),
+                   COUNT(*) FILTER (WHERE g.active=0),
+                   COUNT(*) FILTER (WHERE g.active=0 AND g.dimension>0 AND c.vector IS NULL)
+            FROM recall_chunks c JOIN recall_chunk_generations g USING(generation)
+            """
+        ).fetchone()
+    except sqlite3.Error:
+        return []
+    name = "dream_recall_chunk_index_fragments"
+    return [
+        f"# HELP {name} Counts of active and staged fragments, and staged fragments awaiting an embedding.",
+        f"# TYPE {name} gauge",
+        f'{name}{{state="active"}} {active}',
+        f'{name}{{state="staged"}} {staged}',
+        f'{name}{{state="pending_embedding"}} {pending}',
+    ]
+
+
 def collect_metrics(state_path: Path, *, config=None, stale_after: float = DEFAULT_STALE_AFTER) -> str:
-    """Read the review queue on every scrape, independently of nightly run state."""
+    """Report review and recall aggregates independently of nightly run state."""
     from config import load_config
     from storage import open_db_readonly
     from character.short import pending_review_count
+    from recall_observability import metrics_lines as recall_metrics_lines
     text = render_metrics(_read_state(state_path), stale_after=stale_after)
     lines = ['# HELP dream_character_short_review_source_up Whether the short review queue was readable.',
              '# TYPE dream_character_short_review_source_up gauge']
-    conn = None
+    conn = cfg = None
     try:
         try:
             cfg = config if config is not None else load_config()
@@ -397,9 +420,12 @@ def collect_metrics(state_path: Path, *, config=None, stale_after: float = DEFAU
                           '# HELP dream_character_short_drafts_pending Current short example drafts awaiting human review.',
                           '# TYPE dream_character_short_drafts_pending gauge',
                           f'dream_character_short_drafts_pending {count}'])
+        if cfg is not None:
+            lines.extend(recall_metrics_lines(cfg.recall_settings()))
         # Independent of the review queue: either can be readable without the other.
         if conn is not None:
             lines.extend(_recall_usage_lines(conn))
+            lines.extend(_recall_index_lines(conn))
             lines.extend(_distill_skipped_lines(conn, cfg.memory_root))
     finally:
         if conn is not None:
