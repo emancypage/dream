@@ -34,6 +34,8 @@ class HybridSettings:
     rerank_top_k: int = 10
     timeout_seconds: float = 2.8
     calibration_path: str = ""
+    exclude_ids: tuple[str, ...] = ()
+    server: AdapterSettings | None = None
 
 
 @dataclass(frozen=True)

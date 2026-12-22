@@ -264,3 +264,40 @@ def test_dense_candidates_accepts_its_upper_bound(tmp_path):
     config = load_config(_write(tmp_path, '[recall.embedder]\nenabled = true\ntype = "openai-compatible"\ndense_candidates = 2000\n'))
     assert config.optional_config_errors == ()
     assert config.recall_settings().embedder.dense_candidates == 2000
+
+
+SERVER_ENCODER = """
+[recall.hybrid]
+mode = "dense"
+encoder = "server"
+exclude_ids = ["private-document"]
+
+[recall.embedder]
+enabled = true
+type = "openai-compatible"
+base_url = "http://127.0.0.1:9000"
+model = "bge-m3"
+"""
+
+
+def test_server_encoder_uses_the_embedder_connection(tmp_path):
+    settings = load_config(_write(tmp_path, SERVER_ENCODER)).recall_settings()
+    assert settings.hybrid.server == settings.embedder
+    assert settings.hybrid.server.base_url == "http://127.0.0.1:9000"
+    assert settings.hybrid.exclude_ids == ("private-document",)
+
+
+def test_local_encoder_never_receives_the_embedder_connection(tmp_path):
+    body = SERVER_ENCODER.replace('encoder = "server"', 'encoder = "bge-m3"')
+    assert load_config(_write(tmp_path, body)).recall_settings().hybrid.server is None
+
+
+@pytest.mark.parametrize("value", ['"private-document"', "[1]", '[""]'])
+def test_invalid_excluded_sources_are_rejected(tmp_path, value):
+    with pytest.raises(ConfigError, match="recall.hybrid.exclude_ids"):
+        load_config(_write(tmp_path, f"[recall.hybrid]\nexclude_ids = {value}\n"))
+
+
+def test_server_connection_is_not_a_chunk_recall_key(tmp_path):
+    with pytest.raises(ConfigError, match="server"):
+        load_config(_write(tmp_path, '[recall.hybrid]\nserver = "http://127.0.0.1:9000"\n'))
