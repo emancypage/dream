@@ -1,6 +1,6 @@
 # Evaluating Dream recall
 
-Run these developer tools from the repository root. The lexical comparison uses the standard library and makes no model calls. Chunk vector experiments use local ONNX models. Only the optional Codex probes use live model sessions.
+Run these developer tools from the repository root. The lexical comparison uses the standard library and makes no model calls. Chunk vector experiments use local ONNX models or your own embedding server. Only the optional Codex probes use live model sessions.
 
 ## Freeze the inputs
 
@@ -96,7 +96,7 @@ Use a separate configuration file in the private directory with a fresh
 absolute `[storage].db_path`, the same retention settings and memory root,
 `[recall.hybrid]` as described in the README and an absolute
 `calibration_path` pointing to the eventual thresholds file. Leave the
-document embedder off. Run these commands from a checkout with the optional
+document embedder off unless `encoder = "server"` uses it. Run these commands from a checkout with the optional
 dependencies installed. The build refuses an existing database or the
 default database path. It copies only eligible snapshot documents.
 

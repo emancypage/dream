@@ -163,7 +163,7 @@ tracking continue to refer to the full source. Raw transcripts are excluded.
 | Mode | Retrieval |
 |---|---|
 | `bm25` | FTS5 lexical retrieval over chunks |
-| `dense` | Exact cosine scan over local vectors, for evaluation |
+| `dense` | Exact cosine scan over local vectors |
 | `hybrid` | Rank fusion of up to 50 eligible results from each list |
 | `rerank` | Hybrid retrieval followed by a local cross-encoder on 10 or 20 pairs |
 
@@ -187,7 +187,10 @@ in the Python environment that runs Dream for vector modes. Supply local,
 self-contained ONNX exports with embedded weights and a matching
 `tokenizer.json` in each directory. The encoder must return `last_hidden_state`
 for multilingual E5 small (384 dimensions) or BGE-M3 (1024). The mMARCO
-reranker must return one logit per pair. Dream never downloads these models.
+reranker must return one logit per pair. Dream never downloads these models. To keep the
+model in a separate process or on a GPU, use an
+[embedding server](#embedding-server-for-chunk-recall) in place of the local
+encoder.
 
 ```toml
 [recall.hybrid]
@@ -212,7 +215,7 @@ Session start uses no model. Prompts and explicit agent searches keep the
 original scrubbed query, including diacritics. Each route uses its own
 threshold for the current model, ranking, chunk version and context budget.
 A failed reranker can use calibrated hybrid search. If vectors are unavailable,
-hybrid search can use calibrated BM25. Without a usable threshold the result
+hybrid and dense search can use calibrated BM25. Without a usable threshold the result
 is empty. Recalibrate after changing model weights, tokenization, top-k or
 budget. The optional path records bounded aggregate metrics next to the
 diagnostic file, including recent p95, counts and fallback reasons. No
@@ -222,6 +225,57 @@ To roll back, set `mode = "off"` and restart long-lived MCP clients. No
 restore of the memory database is needed. This setting does not delete the
 derived index. Keep `recall.embedder` off during a local-only experiment,
 as it is a separate document adapter with its own network settings.
+
+### Embedding server for chunk recall
+
+Chunk recall can take its vectors from your own OpenAI-compatible embedding
+server. The server can use a GPU; Dream only sends text and stores the vectors.
+A multilingual model such as BGE-M3 helps when questions and notes are in
+different languages. This option is experimental and off by default.
+
+Start a server. This command was tested with llama.cpp and a BGE-M3 GGUF file:
+
+```bash
+llama-server -m bge-m3-f16.gguf --alias bge-m3 --embeddings --pooling cls \
+  -ngl 99 -c 8192 -np 4 -b 2048 -ub 2048 --host 127.0.0.1 --port 8081
+```
+
+Other servers with a `/v1/embeddings` route should work, but have not been
+tested. The `model` value must match the name that the server returns.
+
+```toml
+[recall.hybrid]
+mode = "dense"
+encoder = "server"
+calibration_path = "/absolute/path/to/thresholds.json"
+
+[recall.embedder]
+enabled = true
+type = "openai-compatible"
+base_url = "http://127.0.0.1:8081"
+model = "bge-m3"
+dimension = 1024
+```
+
+Run `dream index-chunks` to build the index, set the thresholds with the
+[offline procedure](tools/README.md#local-chunk-experiment), then run
+`dream preflight`. Without thresholds the result is always empty.
+
+- **What is sent.** Scrubbed chunks of approved memories and distilled summaries
+  while the index is built, and the scrubbed question on each search. Raw
+  transcripts are never sent. `recall.hybrid.exclude_ids` lists document IDs to
+  keep out of the chunk index and away from the server.
+- **Remote servers.** A `base_url` that is not loopback needs
+  `recall.embedder.remote_data_egress = true`. Dream cannot see through a tunnel:
+  a forwarded port on `127.0.0.1` counts as local even though the text leaves
+  the machine.
+- **Server failure.** Search falls back to BM25 when BM25 has a threshold. The
+  prompt hook waits at most `recall.embedder.timeout_seconds` for the server.
+- **Changing the model.** Dream identifies the model by `model` and `dimension`.
+  It cannot detect other weights or another quantization behind the same name.
+  Use a new name, rebuild the index and set new thresholds.
+- **One set of vectors.** With this encoder, ingest and `dream embed` do not
+  create vectors for whole documents.
 
 ## Pause and resume
 
@@ -241,7 +295,7 @@ After installing this update, reconnect existing Dream MCP servers once to load 
 
 ## Privacy and data flow
 
-- **Local reads.** `dream ingest` and `dream search` read only local transcript stores (by default Codex JSONL under `~/.codex/sessions` and Open Code SQLite at `~/.local/share/opencode/opencode.db`) and the local Dream SQLite database. By default they make no network or model calls. When `[recall.embedder]` is enabled, `dream ingest` (like `dream embed`, `dream recall-eval` and `dream recall-calibrate --mode lexical_plus_embedder`) also sends scrubbed document text to the configured embedding server, loopback only unless `remote_data_egress = true`; `dream search` never transmits anything.
+- **Local reads.** `dream ingest` and `dream search` read only local transcript stores (by default Codex JSONL under `~/.codex/sessions` and Open Code SQLite at `~/.local/share/opencode/opencode.db`) and the local Dream SQLite database. By default they make no network or model calls. When `[recall.embedder]` is enabled, `dream ingest` (like `dream embed`, `dream recall-eval` and `dream recall-calibrate --mode lexical_plus_embedder`) also sends scrubbed document text to the configured embedding server, loopback only unless `remote_data_egress = true`; with `recall.hybrid.encoder = "server"`, `dream index-chunks` and the nightly curation step send the text instead, and hooks, `dream recall` and the MCP server send the scrubbed question. `dream search` never transmits anything.
 - **Model calls send content.** Distillation sends a filtered, length-limited transcript. Consolidation sends distilled notes and the memory context selected by its mode. Each stage uses its configured provider. When the memory delegate is enabled, its provider receives the topic text and eligible pending patches for compaction. The review provider receives pending suggestions and bounded context for their target.
 - **Local embedder (off by default).** With `[recall.embedder]` enabled, `dream ingest`, `dream embed` and the nightly `dream suggestions curate-configured` send the scrubbed text of approved memories and distilled summaries (raw transcripts only with `recall.allow_raw_transcript_prompt = true`) to the embedding server, and prompt hooks and agent queries send the scrubbed query. `dream recall-eval` and `dream recall-calibrate --mode lexical_plus_embedder` send the scrubbed text of every fixture document (raw transcripts only with `recall.allow_raw_transcript_prompt = true`) and query, which for the private fixture are copies of your memories. Only loopback URLs are accepted unless `remote_data_egress = true`. Vectors stay in the local database.
 - **Local generation provider.** A stage routed to an `openai-compatible` provider sends that stage's prompt to its `base_url`, again loopback only unless `remote_data_egress = true`. For `distill` that prompt holds the filtered session text.
