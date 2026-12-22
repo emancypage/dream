@@ -67,6 +67,7 @@ def _hook(monkeypatch, capsys, config_path, command, payload, *flags):
 def test_hybrid_first_prompt_keeps_the_undelivered_chunk_of_a_shown_document(store, monkeypatch, capsys):
     config_path, _config, document, truncated = store
     shown_chunk, hidden_chunk = chunk_document(document)
+    monkeypatch.setattr("character.short.session_snapshot", lambda *_args: {})
     monkeypatch.setattr("character.short.review_reminder", lambda *_args: REMINDER)
     session = {"session_id": "chunk-session", "cwd": "/srv/fallback"}
     explained = _hook(monkeypatch, capsys, config_path, "session-start", session, "--explain")
