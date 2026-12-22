@@ -144,6 +144,7 @@ class DreamConfig:
         hybrid["exclude_ids"] = tuple(hybrid.get("exclude_ids", ()))
         if hybrid.get("encoder") == "server":
             hybrid["server"] = embedder
+            embedder = _DEFAULT_ADAPTER
         return RecallSettings(
             **{key: recall.get(key, _RECALL_DEFAULTS[key]) for key in _RECALL_DEFAULTS},
             embedder=embedder,

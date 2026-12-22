@@ -258,6 +258,14 @@ def test_dense_error_uses_only_a_calibrated_lexical_fallback(store):
     dense.assert_not_called()
 
 
+def test_dense_search_works_when_word_search_fails(store):
+    _, bm25, dense = store
+    bm25.side_effect = sqlite3.OperationalError("fts")
+    dense.return_value = [(fragment("alpha"), 0.9)]
+    result, _ = run(store, "dense", embedder=encoder(), thresholds={"dense": 0.0, "bm25": 0.0})
+    assert (result.mode, result.fallback_reason, ids(result.selected)) == ("dense", None, ["alpha-0"])
+
+
 @pytest.fixture
 def indexed_database(tmp_path):
     database = tmp_path / "recall.db"

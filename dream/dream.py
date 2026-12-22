@@ -95,21 +95,14 @@ def _sync_recall_documents(conn: sqlite3.Connection, memory_root,
     return True
 
 
-def _chunks_use_server(config) -> bool:
-    options = config.recall_settings().hybrid
-    return options.mode != "off" and options.encoder == "server"
-
-
 def _embed_recall_documents(conn: sqlite3.Connection, config) -> None:
     """Nightly: embed new or changed recall documents after a successful sync.
 
-    Quiet when the embedder is off or serves chunk recall, which has its own
-    vectors. Never fails the caller: an unusable or unreachable embedder prints
-    one diagnostic line to stderr and leaves the lexical index complete.
+    Quiet when the embedder is off. Never fails the caller: an unusable or
+    unreachable embedder prints one diagnostic line to stderr and leaves the
+    lexical index complete.
     """
     try:
-        if _chunks_use_server(config):
-            return
         embedder, problem = configured_embedder(config)
         if problem:
             print(f"recall embed skipped: embedder misconfigured: {problem}", file=sys.stderr)
@@ -1940,7 +1933,7 @@ def cmd_index_chunks(args: argparse.Namespace) -> int:
 
 
 def cmd_embed(args: argparse.Namespace) -> int:
-    if _chunks_use_server(args.config):
+    if args.config.recall_settings().hybrid.encoder == "server":
         print('dream embed: recall.hybrid uses the embedding server for chunks; run dream index-chunks', file=sys.stderr)
         return 2
     embedder, problem = configured_embedder(args.config)
@@ -2048,7 +2041,7 @@ def cmd_recall_calibrate(args: argparse.Namespace) -> int:
     if args.mode == EMBEDDER_MODE:
         embedder, problem = configured_embedder(args.config)
         if embedder is None:
-            print(f"recall-calibrate: {EMBEDDER_MODE} needs the configured embedder: {problem or 'the embedder is disabled'}",
+            print(f"recall-calibrate: {EMBEDDER_MODE} needs the configured embedder: {problem or 'it is disabled or serves only chunk recall'}",
                   file=sys.stderr)
             return 2
     apply = bool(getattr(args, "apply", False))

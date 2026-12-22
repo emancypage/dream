@@ -262,9 +262,10 @@ Run `dream index-chunks` to build the index, set the thresholds with the
 `dream preflight`. Without thresholds the result is always empty.
 
 - **What is sent.** Scrubbed chunks of approved memories and distilled summaries
-  while the index is built, and the scrubbed question on each search. Raw
-  transcripts are never sent. `recall.hybrid.exclude_ids` lists document IDs to
-  keep out of the chunk index and away from the server.
+  while the index is built, and the first 2,000 characters of the scrubbed
+  question on each search. Raw transcripts are never sent.
+  `recall.hybrid.exclude_ids` lists document IDs to keep out of the chunk index
+  and away from the server.
 - **Remote servers.** A `base_url` that is not loopback needs
   `recall.embedder.remote_data_egress = true`. Dream cannot see through a tunnel:
   a forwarded port on `127.0.0.1` counts as local even though the text leaves
@@ -274,8 +275,9 @@ Run `dream index-chunks` to build the index, set the thresholds with the
 - **Changing the model.** Dream identifies the model by `model` and `dimension`.
   It cannot detect other weights or another quantization behind the same name.
   Use a new name, rebuild the index and set new thresholds.
-- **One set of vectors.** With this encoder, ingest and `dream embed` do not
-  create vectors for whole documents.
+- **Chunks only.** With this encoder the server never receives whole documents,
+  also when `mode = "off"`: `dream ingest`, `dream embed` and
+  `dream recall-calibrate --mode lexical_plus_embedder` do not use it.
 
 ## Pause and resume
 
@@ -295,9 +297,9 @@ After installing this update, reconnect existing Dream MCP servers once to load 
 
 ## Privacy and data flow
 
-- **Local reads.** `dream ingest` and `dream search` read only local transcript stores (by default Codex JSONL under `~/.codex/sessions` and Open Code SQLite at `~/.local/share/opencode/opencode.db`) and the local Dream SQLite database. By default they make no network or model calls. When `[recall.embedder]` is enabled, `dream ingest` (like `dream embed`, `dream recall-eval` and `dream recall-calibrate --mode lexical_plus_embedder`) also sends scrubbed document text to the configured embedding server, loopback only unless `remote_data_egress = true`; with `recall.hybrid.encoder = "server"`, `dream index-chunks` and the nightly curation step send the text instead, and hooks, `dream recall` and the MCP server send the scrubbed question. `dream search` never transmits anything.
+- **Local reads.** `dream ingest` and `dream search` read only local transcript stores (by default Codex JSONL under `~/.codex/sessions` and Open Code SQLite at `~/.local/share/opencode/opencode.db`) and the local Dream SQLite database. By default they make no network or model calls. When `[recall.embedder]` is enabled, `dream ingest` (like `dream embed`, `dream recall-eval` and `dream recall-calibrate --mode lexical_plus_embedder`) also sends scrubbed document text to the configured embedding server, loopback only unless `remote_data_egress = true`. With `recall.hybrid.encoder = "server"` these commands send no whole documents; see [what is sent](#embedding-server-for-chunk-recall). `dream search` never transmits anything.
 - **Model calls send content.** Distillation sends a filtered, length-limited transcript. Consolidation sends distilled notes and the memory context selected by its mode. Each stage uses its configured provider. When the memory delegate is enabled, its provider receives the topic text and eligible pending patches for compaction. The review provider receives pending suggestions and bounded context for their target.
-- **Local embedder (off by default).** With `[recall.embedder]` enabled, `dream ingest`, `dream embed` and the nightly `dream suggestions curate-configured` send the scrubbed text of approved memories and distilled summaries (raw transcripts only with `recall.allow_raw_transcript_prompt = true`) to the embedding server, and prompt hooks and agent queries send the scrubbed query. `dream recall-eval` and `dream recall-calibrate --mode lexical_plus_embedder` send the scrubbed text of every fixture document (raw transcripts only with `recall.allow_raw_transcript_prompt = true`) and query, which for the private fixture are copies of your memories. Only loopback URLs are accepted unless `remote_data_egress = true`. Vectors stay in the local database.
+- **Local embedder (off by default).** With `[recall.embedder]` enabled and a local chunk encoder (the default), `dream ingest`, `dream embed` and the nightly `dream suggestions curate-configured` send the scrubbed text of approved memories and distilled summaries (raw transcripts only with `recall.allow_raw_transcript_prompt = true`) to the embedding server, and prompt hooks and agent queries send the scrubbed query. `dream recall-eval` and `dream recall-calibrate --mode lexical_plus_embedder` send the scrubbed text of every fixture document (raw transcripts only with `recall.allow_raw_transcript_prompt = true`) and query, which for the private fixture are copies of your memories. Only loopback URLs are accepted unless `remote_data_egress = true`. Vectors stay in the local database.
 - **Local generation provider.** A stage routed to an `openai-compatible` provider sends that stage's prompt to its `base_url`, again loopback only unless `remote_data_egress = true`. For `distill` that prompt holds the filtered session text.
 - **Private eval fixture.** `dream eval-build` sends sampled approved memories and summaries, with the retention policy, to the configured `distill` provider to write test questions, and stores copies of those memories in `~/.config/dream/eval/private.json` (file mode 0600, directory 0700), outside the repository. `.gitignore` also excludes `dream/fixtures/private*`. `dream recall-calibrate` refuses public fixtures and anything under `dream/fixtures/`, evaluates on an in-memory copy, and writes to the live database only with `--apply`.
 - **Audit inputs.** The audit provider receives eligible topic files in chunks of up to 200,000 characters, with a larger file sent in its own chunk. Each call includes the `MEMORY.md` index and per-file usage. When you give a reason for deleting a pair in Dream Review, consolidation and audit prompts also include that feedback and its subject. Proposals that cite the feedback ID carry the reason into curation.

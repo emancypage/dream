@@ -280,9 +280,9 @@ model = "bge-m3"
 """
 
 
-def test_server_encoder_uses_the_embedder_connection(tmp_path):
+def test_server_encoder_takes_the_embedder_connection_for_itself(tmp_path):
     settings = load_config(_write(tmp_path, SERVER_ENCODER)).recall_settings()
-    assert settings.hybrid.server == settings.embedder
+    assert settings.hybrid.server.enabled and not settings.embedder.enabled
     assert settings.hybrid.server.base_url == "http://127.0.0.1:9000"
     assert settings.hybrid.exclude_ids == ("private-document",)
 

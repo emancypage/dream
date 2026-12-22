@@ -455,10 +455,10 @@ def embedder_config_errors(config) -> tuple[str, ...]:
 def configured_embedder(config):
     """Build the configured embedder without contacting it: ``(embedder, problem)``.
 
-    ``(None, None)`` means the embedder is off. A problem means it was
-    requested but cannot be used (invalid configuration, or a non-loopback
-    URL without ``remote_data_egress``); callers then run lexical recall and
-    report the problem.
+    ``(None, None)`` means the embedder is off or serves only chunk recall. A
+    problem means it was requested but cannot be used (invalid configuration,
+    or a non-loopback URL without ``remote_data_egress``); callers then run
+    lexical recall and report the problem.
     """
     errors = embedder_config_errors(config)
     raw = (config.data.get("recall") or {}).get("embedder")
@@ -479,7 +479,8 @@ def embedder_preflight(config) -> tuple[bool, str]:
     errors = embedder_config_errors(config)
     if errors:
         return False, "misconfigured: " + "; ".join(errors)
-    settings = config.recall_settings().embedder
+    recall = config.recall_settings()
+    settings = recall.hybrid.server or recall.embedder
     if not settings.enabled:
         return True, "disabled"
     try:

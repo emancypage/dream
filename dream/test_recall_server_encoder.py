@@ -1,7 +1,12 @@
+import dataclasses
 import io
 import json
+import shutil
+import sqlite3
+import sys
 import time
 from contextlib import closing
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -12,21 +17,25 @@ from recall_adapters import OpenAICompatibleEmbedder
 from recall_chunk_index import active_index, build_index
 from recall_local import local_models
 from recall_pipeline import calibration_key, preflight
+from recall_types import RecallDocument
 from storage import open_db_readonly
 from test_recall_embedder_http import DIMENSION, MODEL, embedding_server  # noqa: F401
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from hybrid_benchmark import build_copy
 
 POLISH_QUESTION = "Gdzie jest baza danych?"
 ENGLISH_QUESTION = "npm deployment"
 
 
-def _config(tmp_path, *, hybrid="", **embedder):
+def _config(tmp_path, *, hybrid="", mode="dense", **embedder):
     values = {"enabled": True, "type": "openai-compatible", "model": MODEL, "dimension": DIMENSION, **embedder}
     path = tmp_path / "config.toml"
     path.write_text("\n".join([
         "[storage]", f'db_path = "{tmp_path / "dream.db"}"', f'memory_root = "{tmp_path / "memory"}"',
         "[character]", f'constitution_path = "{tmp_path / "constitution.md"}"',
         "[recall]", f'diagnostic_path = "{tmp_path / "diagnostics.jsonl"}"',
-        "[recall.hybrid]", 'mode = "dense"', 'encoder = "server"',
+        "[recall.hybrid]", f'mode = "{mode}"', 'encoder = "server"',
         f'calibration_path = "{tmp_path / "thresholds.json"}"', hybrid,
         "[recall.embedder]", *(f"{key} = {json.dumps(value)}" for key, value in values.items()),
     ]) + "\n", encoding="utf-8")
@@ -186,7 +195,11 @@ def test_excluded_document_is_never_sent_to_the_server(server_store):
     assert "A glaze note." in sent and "pottery vault" not in sent
 
 
-def test_server_encoder_makes_no_vectors_for_whole_documents(server_store, capsys):
+@pytest.mark.parametrize("mode", ["dense", "off"])
+def test_server_encoder_never_gets_whole_documents(server_store, capsys, mode):
+    _config(server_store.root, base_url=server_store.server.url, mode=mode)
+    fixture = str(server_store.root / "private.json")
+    shutil.copy(dream.ROOT / "fixtures" / "recall" / "public.json", fixture)
     server_store.server.requests.clear()
     with closing(dream.open_db(server_store.root / "dream.db")) as conn:
         dream._embed_recall_documents(conn, load_config(server_store.path))
@@ -194,4 +207,36 @@ def test_server_encoder_makes_no_vectors_for_whole_documents(server_store, capsy
     capsys.readouterr()
     assert dream.main(["--config", str(server_store.path), "embed"]) == 2
     assert "dream index-chunks" in capsys.readouterr().err
+    assert dream.main(["--config", str(server_store.path), "recall-calibrate", "--fixtures", fixture,
+                       "--mode", "lexical_plus_embedder"]) == 2
+    assert "chunk recall" in capsys.readouterr().err
     assert server_store.server.requests == []
+
+
+def test_turning_chunk_recall_off_stops_sending_questions(server_store, capsys):
+    _config(server_store.root, base_url=server_store.server.url, mode="off")
+    server_store.server.requests.clear()
+    assert _recall(server_store, capsys, ENGLISH_QUESTION)["fallback_reason"] is None
+    assert server_store.server.requests == []
+
+
+def test_long_question_is_shortened_for_the_server(server_store, capsys):
+    server_store.server.requests.clear()
+    result = _recall(server_store, capsys, POLISH_QUESTION + " bardzo" * 2000)
+    assert result["mode"] == "dense"
+    (sent,) = server_store.server.posted_inputs()
+    assert sent.startswith(POLISH_QUESTION) and len(sent) == 2000
+
+
+def test_benchmark_build_uses_the_server_and_skips_excluded_documents(server_store, tmp_path):
+    with closing(open_db_readonly(server_store.root / "dream.db")) as conn:
+        conn.row_factory = sqlite3.Row
+        fields = [field.name for field in dataclasses.fields(RecallDocument)]
+        rows = [{name: row[name] for name in fields} for row in conn.execute("SELECT * FROM recall_documents")]
+    _exclude(server_store, _document_id(server_store, "storage.md"))
+    config = load_config(server_store.path)
+    config.data["storage"]["db_path"] = str(tmp_path / "evaluation.db")
+    server_store.server.requests.clear()
+    assert build_copy(config, {"documents": rows})["chunks"] == 1
+    sent = "\n".join(server_store.server.posted_inputs())
+    assert "signed tag" in sent and "Postgres" not in sent

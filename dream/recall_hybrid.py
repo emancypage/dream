@@ -28,6 +28,8 @@ _RRF_WEIGHTS = {"dense": 2, "bm25": 1}
 _RERANK_TEMPERATURE = 4.0
 _SUPPORT_RATIO = {"hybrid": 0.90, "rerank": 0.75}
 _TRUST_ORDER = {"user_approved": 0, "model_distilled": 1}
+# Embedding servers reject input longer than their context instead of truncating it.
+_SERVER_QUERY_CHARS = 2000
 _EMBED_SLOT = threading.BoundedSemaphore()
 _RERANK_SLOT = threading.BoundedSemaphore()
 _HIT_KEYS = (
@@ -322,7 +324,9 @@ def _search(conn, query, settings, allowed, embedder, reranker, thresholds, trac
                 conn, lambda limit: lexical_hits(conn, generation, text, limit=limit), query, allowed, deadline,
             )
     except sqlite3.Error:
-        return finish("bm25", reason="bm25_failed")
+        if mode != "dense":
+            return finish("bm25", reason="bm25_failed")
+        pool = _Pool({}, False)
     bm25 = pool.hits
     trace["bm25_hits"] = len(bm25)
     if pool.timed_out:
@@ -337,9 +341,10 @@ def _search(conn, query, settings, allowed, embedder, reranker, thresholds, trac
     if embedder is None or (settings.encoder != "server" and not _local(embedder)):
         return fallback("embedder_unavailable")
 
+    question = text[:_SERVER_QUERY_CHARS] if settings.encoder == "server" else text
     try:
         with _timed(trace, "embed"):
-            vector = _infer(lambda: _query_vector(embedder, text, fingerprint, dimension, deadline), deadline,
+            vector = _infer(lambda: _query_vector(embedder, question, fingerprint, dimension, deadline), deadline,
                             _EMBED_SLOT)
     except TimeoutError:
         return fallback("deadline")
