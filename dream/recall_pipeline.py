@@ -95,6 +95,10 @@ def allowed_documents(memory_root, constitution_path, kinds=None):
     return allowed
 
 
+def without_excluded(allowed, options: HybridSettings):
+    return lambda doc: doc.id not in options.exclude_ids and allowed(doc)
+
+
 def rebuild(conn, config):
     from recall_chunk_index import build_index
 
@@ -107,7 +111,8 @@ def rebuild(conn, config):
         encoder, _ = local_models(options)
         if encoder is None:
             raise AdapterError("missing encoder")
-    allowed = allowed_documents(config.memory_root, config.data["character"]["constitution_path"])
+    allowed = without_excluded(
+        allowed_documents(config.memory_root, config.data["character"]["constitution_path"]), options)
     return build_index(conn, embedder=encoder, allowed=allowed, allow_remote=options.encoder == "server")
 
 
@@ -117,6 +122,7 @@ def execute(conn, query: RecallQuery, options: HybridSettings, *, allowed, limit
 
     start = time.monotonic()
     stages = {}
+    allowed = without_excluded(allowed, options)
     try:
         encoder, reranker = local_models(options) if options.mode != "bm25" else (None, None)
         thresholds, version = None, None

@@ -17,7 +17,7 @@ from recall_chunks import render_chunks
 from recall_eval import _ensure_documents
 from recall_hybrid import select_evidence
 from recall_local import local_models
-from recall_pipeline import MODES, allowed_documents, calibration_key, execute
+from recall_pipeline import MODES, allowed_documents, calibration_key, execute, without_excluded
 from recall_render import _block_header
 from recall_types import RecallQuery
 from retention_policy import load_retention_policy
@@ -167,7 +167,8 @@ def build_copy(config, corpus):
     encoder, _ = local_models(settings.hybrid)
     if settings.hybrid.mode != "bm25" and encoder is None:
         raise ValueError("encoder missing")
-    allowed = allowed_documents(config.memory_root, config.data["character"]["constitution_path"])
+    allowed = without_excluded(
+        allowed_documents(config.memory_root, config.data["character"]["constitution_path"]), settings.hybrid)
     os.close(os.open(config.db_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
     with closing(open_db(config.db_path)) as conn:
         _ensure_documents(conn, corpus["documents"])

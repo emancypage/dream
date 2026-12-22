@@ -152,3 +152,46 @@ def test_remote_server_needs_the_server_encoder(server_store, monkeypatch, capsy
     assert dream.main(["--config", str(server_store.path), "index-chunks"]) == 0
     result = _recall(server_store, capsys, "ceramika")
     assert result["mode"] == "dense" and "pottery glaze" in result["context"]
+
+
+def _document_id(store, name):
+    with closing(open_db_readonly(store.root / "dream.db")) as conn:
+        return conn.execute("SELECT id FROM recall_documents WHERE source_path LIKE ?", (f"%{name}",)).fetchone()[0]
+
+
+def _exclude(store, *ids):
+    _config(store.root, base_url=store.server.url, hybrid=f"exclude_ids = {json.dumps(ids)}")
+
+
+def test_newly_excluded_document_disappears_before_and_after_a_rebuild(server_store, capsys):
+    _exclude(server_store, _document_id(server_store, "storage.md"))
+    assert "Postgres" not in _recall(server_store, capsys, POLISH_QUESTION)["context"]
+    assert "Postgres" not in _recall(server_store, capsys, "Postgres host")["context"]
+    assert dream.main(["--config", str(server_store.path), "index-chunks"]) == 0
+    with closing(open_db_readonly(server_store.root / "dream.db")) as conn:
+        texts = [text for (text,) in conn.execute("SELECT text FROM recall_chunks")]
+    assert len(texts) == 1 and "signed tag" in texts[0]
+
+
+def test_excluded_document_is_never_sent_to_the_server(server_store):
+    path = server_store.root / "memory" / "credentials.md"
+    path.write_text("# Access\nThe pottery vault opens at noon.\n", encoding="utf-8")
+    with closing(dream.open_db(server_store.root / "dream.db")) as conn:
+        dream._sync_recall_documents(conn, server_store.root / "memory", constitution_path=None)
+    _exclude(server_store, _document_id(server_store, "credentials.md"))
+    (server_store.root / "memory" / "new.md").write_text("# New\nA glaze note.\n", encoding="utf-8")
+    server_store.server.requests.clear()
+    assert dream.main(["--config", str(server_store.path), "index-chunks"]) == 0
+    sent = "\n".join(server_store.server.posted_inputs())
+    assert "A glaze note." in sent and "pottery vault" not in sent
+
+
+def test_server_encoder_makes_no_vectors_for_whole_documents(server_store, capsys):
+    server_store.server.requests.clear()
+    with closing(dream.open_db(server_store.root / "dream.db")) as conn:
+        dream._embed_recall_documents(conn, load_config(server_store.path))
+        assert conn.execute("SELECT count(*) FROM recall_embeddings").fetchone() == (0,)
+    capsys.readouterr()
+    assert dream.main(["--config", str(server_store.path), "embed"]) == 2
+    assert "dream index-chunks" in capsys.readouterr().err
+    assert server_store.server.requests == []
