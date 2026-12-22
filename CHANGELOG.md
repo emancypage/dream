@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.4.0](https://github.com/emancypage/dream/compare/v0.3.0...v0.4.0) (2026-12-22)
+
+
+### Features
+
+* accept a server encoder and excluded sources for chunk recall ([36b66f3](https://github.com/emancypage/dream/commit/36b66f30d846ff320de6b84e62449e22d370a4f3))
+* add opt-in hybrid memory recall with calibrated reranking ([649247a](https://github.com/emancypage/dream/commit/649247a92de4faf698b0fd29e511d45fd4832515))
+* add opt-in hybrid memory recall with calibrated reranking ([7c44b31](https://github.com/emancypage/dream/commit/7c44b31679b767e377ccd4abc00f6d64a96b5ff7))
+* keep listed sources and duplicate vectors out of chunk recall ([68b59a2](https://github.com/emancypage/dream/commit/68b59a2268053922936f9669b39f9f95c22070db))
+* use an embedding server for chunk recall ([f240f41](https://github.com/emancypage/dream/commit/f240f418c5293599bb72204235ae29875ec45849))
+* use an embedding server for chunk recall ([4ec1cd7](https://github.com/emancypage/dream/commit/4ec1cd73dedd550e6982db8dc96b445e9df5fd82))
+
+
+### Bug Fixes
+
+* build the session-start character context from one snapshot ([cf992ed](https://github.com/emancypage/dream/commit/cf992ed75d81443ef9fe3e68852fb64be82ea73b))
+* keep the session-start hook within its timeout ([1d888a0](https://github.com/emancypage/dream/commit/1d888a0d35aa53991970c5a36eb979ce3abf3290))
+* leave memory recall to the first prompt ([804ac0f](https://github.com/emancypage/dream/commit/804ac0f1f0f56a1a8032aba296a48465028417ae))
+* leave memory recall to the first prompt ([56dba0c](https://github.com/emancypage/dream/commit/56dba0c44fd9f34c20ee3282816cc5a6e05a12a0))
+* look up character records by id instead of reading the whole table ([d375cb1](https://github.com/emancypage/dream/commit/d375cb1056aead41c33b711a20b1bd2473f7cb12))
+* send the embedding server only chunks and short questions ([6c05ee9](https://github.com/emancypage/dream/commit/6c05ee9cd175bfa35214a0ca49076f285e2ef76c))
+
 ## [0.3.0](https://github.com/emancypage/dream/compare/v0.2.0...v0.3.0) (2026-12-12)
 
 
