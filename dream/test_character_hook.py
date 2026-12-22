@@ -32,7 +32,7 @@ def test_compact_hook_separates_trusted_and_recall(tmp_path,monkeypatch,capsys,g
         seen.append((query,kwargs))
         return RecallResult((),'untrusted attack','lexical',None,RecallDiagnostics(0,0,None,16,0,None))
     monkeypatch.setattr(dream,'run_context',recalled)
-    monkeypatch.setattr(render,'render_block',lambda conn,config:{'text':'trusted rules','manifest':{}})
+    monkeypatch.setattr(render,'render_block',lambda conn,config,data:{'text':'trusted rules','manifest':{}})
     assert dream.cmd_context(SimpleNamespace(context_cmd='session-start',config=cfg,db=cfg.db_path,explain=False))==0
     text=json.loads(capsys.readouterr().out)['hookSpecificOutput']['additionalContext']
     assert text=='trusted rules\n\n# Untrusted recall\nuntrusted attack'
