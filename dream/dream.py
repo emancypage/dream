@@ -66,6 +66,7 @@ from recall_context import append_diagnostic, configured_embedder, parse_hook_pa
 from recall_context import RECALL_KINDS, RecallUnavailable, agent_results, recall_for_agent, validate_agent_query, with_adapters  # noqa: E402
 from recall_hook_state import claim_hook_event, finish_hook_event, successful_session_start_ids  # noqa: E402
 from recall_render import delivered_ids  # noqa: E402
+from recall_types import RecallDiagnostics, RecallResult  # noqa: E402
 from recall_hooks import install_hooks, uninstall_hooks  # noqa: E402
 from storage import open_db_readonly  # noqa: E402
 from retention_policy import RetentionPolicy, RetentionPolicyError, POLICY_FILE, excludes_source_sessions, excludes_suggestion, load_retention_policy  # noqa: E402
@@ -2165,13 +2166,17 @@ def cmd_context(args: argparse.Namespace) -> int:
         use_hook_state = not explain and (query.hook_event != "prompt" or settings.first_prompt_only)
         if use_hook_state and not (attempt_token := claim_hook_event(query.session_id, query.hook_event)):
             return 0
-        # Building the embedder contacts nothing; an unusable one means lexical recall.
-        embedder, embedder_problem = configured_embedder(args.config)
-        if embedder_problem:
-            settings = with_adapters(settings, embedder=False)
-        result = run_context(conn, query, settings, explain=explain, embedder=embedder, allow_cache_writes=False,
-                             memory_root=args.config.memory_root,
-                             constitution_path=args.config.data["character"]["constitution_path"])
+        embedder_problem = None
+        if event_name == "SessionStart":
+            result = RecallResult((), "", "empty", None, RecallDiagnostics(0, 0, None, 0, 0, None))
+        else:
+            # Building the embedder contacts nothing; an unusable one means lexical recall.
+            embedder, embedder_problem = configured_embedder(args.config)
+            if embedder_problem:
+                settings = with_adapters(settings, embedder=False)
+            result = run_context(conn, query, settings, explain=explain, embedder=embedder, allow_cache_writes=False,
+                                 memory_root=args.config.memory_root,
+                                 constitution_path=args.config.data["character"]["constitution_path"])
         fallback_reason = result.diagnostics.fallback_reason or ("embedder-misconfigured" if embedder_problem else None)
         if embedder_problem or str(fallback_reason).startswith(("embedder-unavailable", "embedder-error", "dense-scan-timeout")):
             try:

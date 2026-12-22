@@ -59,7 +59,7 @@ automatic recall unless duplicate injection is intentional.
 - For conversation search or a verbatim transcript lookup, run `dream search <query> --limit 20`; preserve requested role/project filters.
 - For a general `$dream` or "run dream" request, run ingest, distill with `--yes`, consolidate, then status in that order. Stop on the first failed stage.
 - For review/curation, follow the autonomous review workflow below.
-- For automatic context recall, use `dream context session-start` or `dream context prompt` with the hook payload on standard input; hook failures are fail-open and must not block the caller.
+- For automatic hook context, use `dream context session-start` (review reminder and character block, no recalled memory) or `dream context prompt` (recalled memory) with the hook payload on standard input; hook failures are fail-open and must not block the caller.
 - Automatic recall is read-only against the persistent SQLite database; write operations belong to the host-side scheduled pipeline. Do not move the database to `/tmp` or ask the user to launch Codex with extra writable-directory flags as a normal setup step.
 - For Codex hook management, use only `dream hooks install` and `dream hooks uninstall`; review the exact generated commands through Codex `/hooks` before trusting them.
 - For recall evaluation, use `dream recall-eval --fixtures PATH`, with `--by-language` for per-mode and per-language metrics; never use a public fixture as calibration input.
