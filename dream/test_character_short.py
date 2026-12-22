@@ -215,13 +215,11 @@ def test_forged_approval_without_human_event_is_not_injected(env, monkeypatch):
 def test_real_session_start_hook_uses_only_approved_short_text(env, monkeypatch, capsys):
     import io
     import dream
-    from recall_types import RecallDiagnostics, RecallResult
     short, r, c, db, pair = prepared(env, monkeypatch)
     c.data['character']['hook_injection'] = True
     draft = short.draft_example(db, c, 'p', expected_pair_sha=pair['content_sha256'], body=BODY)
     monkeypatch.setattr(dream, 'claim_hook_event', lambda *a: 'token')
     monkeypatch.setattr(dream, 'finish_hook_event', lambda *a, **k: None)
-    monkeypatch.setattr(dream, 'run_context', lambda *a, **k: RecallResult((), '', 'lexical', None, RecallDiagnostics(0, 0, None, 0, 0, None)))
     def hook():
         db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
         monkeypatch.setattr(dream.sys, 'stdin', io.StringIO(json.dumps({'session_id':'short-hook','source':'startup','cwd':str(c.db_path.parent)})))

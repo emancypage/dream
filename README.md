@@ -484,13 +484,13 @@ query) and never embed documents. Set `remote_data_egress = true` only after
 reviewing the adapter's data-flow implications; Dream does not add a model package
 or network dependency.
 
-On stores with more than about 500 eligible documents, session start
-deliberately considers only the FTS matches plus the 500 most recent
-documents for structure and path evidence; smaller stores rank exactly as a
-full scan would. Excerpts are scrubbed only when they are read. The
-synchronized `path_text` column holds a normalized copy of each document's
-project slug, source path and full body; like the `text` column it is not
-scrubbed.
+The `session-start` ranking path is kept for evaluation and tests; the hook does
+not run it. On stores with more than about 500 eligible documents it
+deliberately considers only the FTS matches plus the 500 most recent documents
+for structure and path evidence; smaller stores rank exactly as a full scan
+would. Excerpts are scrubbed only when they are read. The synchronized
+`path_text` column holds a normalized copy of each document's project slug,
+source path and full body; like the `text` column it is not scrubbed.
 `dream/test_recall_query.py` holds the session-start path to 150 ms and the
 prompt path to 250 ms at p95 on a synthetic 10,000-document store, scaled on
 CI as described under Testing.
@@ -527,11 +527,12 @@ The legacy `dream review` interactive diff remains available.
 
 ## Mid-session recall for agents
 
-Hooks inject memory at session start and on the first prompt. During a
-session an agent can ask for more in two read-only ways; both use the same
-retrieval as the prompt hook (the `agent-query` event, with its calibrated
-threshold) and render every result through the same untrusted-reference
-marker, provenance line and secret scrubber.
+The prompt hook injects memory on the first prompt. Session start adds no
+memory, because no topic is known yet. During a session an agent can ask for
+more in two read-only ways; both use the same retrieval as the prompt hook (the
+`agent-query` event, with its calibrated threshold) and render every result
+through the same untrusted-reference marker, provenance line and secret
+scrubber.
 
 `dream recall "<3-8 content words>"` prints the rendered recall block, or
 nothing when no memory passes the threshold. `--project SLUG` prefers one
@@ -958,11 +959,14 @@ Dream's state directory must be replaced manually after a constitution or policy
 change.
 
 Setting `hook_injection = true` adds a separate trusted character section to
-session-start context. Recall stays a separate untrusted section with relevance
-ranking. The hook makes no model calls and writes no database state. Its total
-context limit can be smaller than the file-rendering budget. Session startup renders
-approved short examples directly from the database. No saved render is required.
-Draft, rejected, stale, or unreviewed short versions are never injected. When no
+session-start context. The session-start hook does not search memory: recalled
+memory arrives with the first prompt, in a separate untrusted section with
+relevance ranking. With `hook_injection` off and no short drafts waiting for
+review, session start adds nothing. The hook makes no model calls and writes no
+database state. Its total context limit can be smaller than the file-rendering
+budget. Session startup renders approved short examples directly from the
+database. No saved render is required. Draft, rejected, stale, or unreviewed
+short versions are never injected. When no
 short version is approved, the hook includes the constitution without examples.
 A character block
 which cannot fit is omitted with a diagnostic; the constitution is never cut.
@@ -980,18 +984,19 @@ includes draft wording or approves anything. Approved, rejected, stale, and
 policy-excluded drafts do not contribute to the waiting count. There is no notice
 when the count is zero and no reminder on individual prompt submissions. The
 notice shares the hook's context budget and takes priority over an oversized
-character block. Failure to read the queue does not block normal recall.
+character block. Failure to read the queue does not stop the character block.
 
-Session-start context defaults to an 18,000-byte budget when character injection
-is enabled. This budget holds the complete character block and recalled memory.
-The default character rendering budget is 12,000 codepoints. Plain English
-character blocks of that size leave about 6,000 bytes for recall; other scripts
-can require more bytes. A character block that exceeds the combined budget is
-omitted in full. Both `recall.session_start_budget_codepoints` and
-`recall.session_start_additional_context_limit` default to `18000`, and generated
-Codex session-start hooks use `additionalContextLimit = 18000`. Explicit local
-configuration overrides the packaged defaults. Prompt-recall budgets are
-unchanged.
+Session-start context defaults to an 18,000-byte budget. This budget holds the
+review reminder and the complete character block. The default character
+rendering budget is 12,000 codepoints; scripts other than plain English can
+require more bytes. A character block that exceeds the budget is omitted in
+full. Clients can apply their own lower limit: Claude Code shows only a short
+preview of hook output above 10,000 characters, so keep the character block
+below that size there. Both `recall.session_start_budget_codepoints` and
+`recall.session_start_additional_context_limit` default to `18000`, and
+generated Codex session-start hooks use `additionalContextLimit = 18000`.
+Explicit local configuration overrides the packaged defaults. Prompt-recall
+budgets are unchanged.
 
 Character data flow is explicit. Extraction sends a bounded visible task window,
 the original assistant response, the following correction, and the constitution

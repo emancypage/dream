@@ -50,9 +50,9 @@ def test_session_start_reminds_without_injecting_draft_text(env, monkeypatch, ca
         return json.loads(capsys.readouterr().out)['hookSpecificOutput']['additionalContext']
     text=context('session-start')
     assert '1 short example draft' in text and 'dream character short list' in text
-    assert 'inactive' in text and 'normal recall' in text
+    assert 'inactive' in text and 'normal recall' not in text
     assert BODY['feedback'] not in text and BODY['preferred'] not in text
-    assert 'short example draft' not in context('prompt')
+    assert context('prompt') == 'normal recall'
     short.review_example(db,c,draft['id'],'approve',expected_sha=draft['content_sha256'],reason='Approved')
     assert 'Dream review reminder' not in context('session-start')
 
@@ -71,7 +71,6 @@ def start_session(env, monkeypatch, capsys):
     db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
     monkeypatch.setattr(dream,'claim_hook_event',lambda *a:'token')
     monkeypatch.setattr(dream,'finish_hook_event',lambda *a,**k:None)
-    monkeypatch.setattr(dream,'run_context',lambda *a,**k:RecallResult((),'normal recall','lexical',None,RecallDiagnostics(0,0,None,0,0,None)))
     def start():
         payload={'session_id':'shared-snapshot-test','source':'startup','cwd':str(c.db_path.parent)}
         monkeypatch.setattr(dream.sys,'stdin',io.StringIO(json.dumps(payload)))
@@ -87,7 +86,7 @@ def test_session_start_builds_reminder_and_character_from_one_snapshot(start_ses
         return original(*args,**kwargs)
     monkeypatch.setattr(storage,'eligible_snapshot',counted)
     text=start_session()
-    assert '1 short example draft' in text and 'normal recall' in text
+    assert '1 short example draft' in text and 'Untrusted recall' not in text
     assert BODY['feedback'] in text and DRAFT_FEEDBACK not in text
     assert len(calls) == 1
 
@@ -102,7 +101,7 @@ def test_session_start_keeps_character_when_the_reminder_fails(start_session, mo
         return original(*args,**kwargs)
     monkeypatch.setattr(module,broken,fails_first)
     text=start_session()
-    assert BODY['feedback'] in text and 'normal recall' in text
+    assert BODY['feedback'] in text
     assert 'Dream review reminder' not in text
     assert 'Dream review reminder' in start_session()
 

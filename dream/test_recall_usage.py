@@ -922,22 +922,19 @@ def _hook(monkeypatch, capsys, config, db_path, command, payload):
     return capsys.readouterr().out
 
 
-def test_a_session_start_counts_the_blocks_it_delivered_not_everything_it_selected(tmp_path, monkeypatch, capsys):
-    from recall_hook_state import successful_session_start_ids
-
+def test_a_prompt_counts_the_blocks_it_delivered_not_everything_it_selected(tmp_path, monkeypatch, capsys):
     _memory, db_path, config = _sixty_topic_store(tmp_path)
     state = tmp_path / "hook-state"
     monkeypatch.setenv("DREAM_RECALL_STATE_ROOT", str(state))
-    out = _hook(monkeypatch, capsys, config, db_path, "session-start",
-                {"session_id": "sess-1", "cwd": "/srv/dev/dream", "source": "startup"})
+    out = _hook(monkeypatch, capsys, config, db_path, "prompt",
+                {"session_id": "sess-1", "cwd": "/srv/dev/dream", "prompt": "dream project pipeline item 7"})
     context = json.loads(out)["hookSpecificOutput"]["additionalContext"]
     shown = [line.split(";")[0].removeprefix("[source: ") for line in context.splitlines()
              if line.startswith("[source: ")]
     [marker] = list(state.glob("*.json"))
     payload = json.loads(marker.read_text(encoding="utf-8"))
-    assert len(payload["selected_ids"]) == 61 and 0 < len(shown) < 61
+    assert 0 < len(shown) < len(payload["selected_ids"])
     assert payload["delivered_ids"] == shown
-    assert successful_session_start_ids("sess-1") == frozenset(shown)
 
     conn = dream.open_db(db_path)
     now = dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=25)
@@ -950,23 +947,18 @@ def test_a_session_start_counts_the_blocks_it_delivered_not_everything_it_select
     assert recall_usage.annotation(recall_usage.usage_map(conn), never_shown) == "last recalled: never; recalls: 0"
 
 
-@pytest.mark.parametrize("command, payload", [
-    ("session-start", {"session_id": "s-2", "cwd": "/srv/dev/dream", "source": "startup"}),
-    ("prompt", {"session_id": "s-3", "cwd": "/srv/dev/dream", "prompt": "dream project pipeline item 7"}),
-])
-def test_hook_stdout_is_exactly_the_rendered_context(tmp_path, monkeypatch, capsys, command, payload):
+def test_prompt_hook_stdout_is_exactly_the_rendered_context(tmp_path, monkeypatch, capsys):
     from recall_context import hook_success_json, parse_hook_payload
 
     memory, db_path, config = _sixty_topic_store(tmp_path)
     monkeypatch.setenv("DREAM_RECALL_STATE_ROOT", str(tmp_path / "hook-state"))
-    out = _hook(monkeypatch, capsys, config, db_path, command, payload)
-    event = "SessionStart" if command == "session-start" else "UserPromptSubmit"
+    payload = {"session_id": "s-3", "cwd": "/srv/dev/dream", "prompt": "dream project pipeline item 7"}
+    out = _hook(monkeypatch, capsys, config, db_path, "prompt", payload)
     settings = config.recall_settings()
-    query = parse_hook_payload(event, payload)
-    budget = settings.session_start_budget_codepoints if command == "session-start" else settings.prompt_budget_codepoints
+    query = parse_hook_payload("UserPromptSubmit", payload)
     query = query.__class__(query.query_text, query.session_id, query.hook_event, query.cwd, query.repository_roots,
-                            budget, frozenset(), False)
+                            settings.prompt_budget_codepoints, frozenset(), False)
     expected = run_context(open_db_readonly(db_path), query, settings, memory_root=memory,
                            constitution_path=config.data["character"]["constitution_path"])
     assert expected.rendered_context
-    assert out == hook_success_json(event, expected.rendered_context) + "\n"
+    assert out == hook_success_json("UserPromptSubmit", expected.rendered_context) + "\n"

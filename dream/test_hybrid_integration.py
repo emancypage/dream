@@ -11,7 +11,6 @@ from recall_documents import synchronize_recall_documents
 from recall_hook_state import successful_session_start_ids
 from recall_pipeline import calibration_key, rebuild
 from recall_query import _load_documents
-from recall_render import _block_header
 
 
 VISIBLE = "The service listens on port 3128."
@@ -33,15 +32,12 @@ def store(tmp_path, monkeypatch):
         synchronize_recall_documents(conn, memory, include_raw_transcripts=False, constitution_path=None)
         [(doc_id,)] = conn.execute("SELECT id FROM recall_documents")
         [document] = _load_documents(conn, [doc_id])
-        prefix = f"{REMINDER}\n\n# Untrusted recall\n{_block_header(document)}# Primary\n{VISIBLE}\n\n# Fallback\n"
-        truncated = prefix + HIDDEN[:10]
 
         config_path = tmp_path / "config.toml"
         calibration_path = tmp_path / "calibration.json"
         config_path.write_text(
             f'[storage]\ndb_path = "{db_path}"\nmemory_root = "{memory}"\n'
-            f'[recall]\nsession_start_additional_context_limit = {len(truncated.encode("utf-8"))}\n'
-            f'diagnostic_path = "{tmp_path / "diagnostics.jsonl"}"\n'
+            f'[recall]\ndiagnostic_path = "{tmp_path / "diagnostics.jsonl"}"\n'
             f'[recall.hybrid]\nmode = "bm25"\ncalibration_path = "{calibration_path}"\n',
             encoding="utf-8",
         )
@@ -55,7 +51,7 @@ def store(tmp_path, monkeypatch):
         rebuild(conn, config)
     finally:
         conn.close()
-    return config_path, config, document, truncated
+    return config_path, config, document
 
 
 def _hook(monkeypatch, capsys, config_path, command, payload, *flags):
@@ -64,32 +60,28 @@ def _hook(monkeypatch, capsys, config_path, command, payload, *flags):
     return json.loads(capsys.readouterr().out)
 
 
-def test_hybrid_first_prompt_keeps_the_undelivered_chunk_of_a_shown_document(store, monkeypatch, capsys):
-    config_path, _config, document, truncated = store
-    shown_chunk, hidden_chunk = chunk_document(document)
+def test_session_start_leaves_recall_to_the_first_prompt(store, monkeypatch, capsys):
+    config_path, _config, document = store
     monkeypatch.setattr("character.short.session_snapshot", lambda *_args: {})
     monkeypatch.setattr("character.short.review_reminder", lambda *_args: REMINDER)
     session = {"session_id": "chunk-session", "cwd": "/srv/fallback"}
     explained = _hook(monkeypatch, capsys, config_path, "session-start", session, "--explain")
-    assert explained["candidate_ids"] == [document.id]
-    assert not successful_session_start_ids("chunk-session", chunks=True)
+    assert explained["candidate_ids"] == []
+    assert explained["selected_codepoints"] == len(REMINDER)
 
     start = _hook(monkeypatch, capsys, config_path, "session-start", session)
-    assert start["hookSpecificOutput"]["additionalContext"] == truncated
-    assert successful_session_start_ids("chunk-session") == frozenset({document.id})
-    assert successful_session_start_ids("chunk-session", chunks=True) == frozenset({shown_chunk.id})
+    assert start["hookSpecificOutput"]["additionalContext"] == REMINDER
+    assert successful_session_start_ids("chunk-session") == frozenset()
+    assert successful_session_start_ids("chunk-session", chunks=True) == frozenset()
 
     prompt = {**session, "prompt": PROMPT}
     out = _hook(monkeypatch, capsys, config_path, "prompt", prompt)
     context = out["hookSpecificOutput"]["additionalContext"]
-    assert shown_chunk.text not in context and hidden_chunk.text in context
-    control = _hook(monkeypatch, capsys, config_path, "prompt", {**prompt, "session_id": "no-start"})
-    context = control["hookSpecificOutput"]["additionalContext"]
-    assert shown_chunk.text in context and hidden_chunk.text in context
+    assert all(chunk.text in context for chunk in chunk_document(document))
 
 
 def test_cli_and_mcp_share_the_calibrated_chunk_retrieval_path(store, capsys):
-    config_path, config, document, _truncated = store
+    config_path, config, document = store
     assert dream.main(["--config", str(config_path), "recall", "--json", PROMPT]) == 0
     cli = json.loads(capsys.readouterr().out)
     assert cli["mode"] == "bm25"
@@ -110,7 +102,7 @@ def test_cli_and_mcp_share_the_calibrated_chunk_retrieval_path(store, capsys):
 
 
 def test_fixture_evaluator_uses_selected_chunk_mode(store, capsys, tmp_path):
-    config_path, config, document, _ = store
+    config_path, config, document = store
     fixture = tmp_path / "fixture.json"
     fixture.write_text(json.dumps({
         "documents": [vars(document)],
@@ -124,7 +116,7 @@ def test_fixture_evaluator_uses_selected_chunk_mode(store, capsys, tmp_path):
 
 def test_failed_opt_in_nightly_index_is_visible_to_the_runner(store, monkeypatch):
     from argparse import Namespace
-    config_path, config, document, _ = store
+    config_path, config, document = store
     monkeypatch.setattr(dream, "_build_chunks", lambda *_: 1)
     args = Namespace(config=config, db=config.db_path)
     assert dream._embed_after_curation(args, config.memory_root) == 1
