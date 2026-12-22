@@ -53,17 +53,22 @@ def list_examples(conn, config):
     return [show_example(conn, config, row['id']) for row in _rows(conn, config)]
 
 
-def pending_review_count(conn, config):
-    """Count current reviewable drafts without exposing any draft wording."""
+def session_snapshot(conn, config):
     doc, _ = _context(config)
-    data = storage.eligible_snapshot(conn, config, doc)
+    return storage.eligible_snapshot(conn, config, doc)
+
+
+def pending_review_count(conn, config, data=None):
+    """Count current reviewable drafts without exposing any draft wording."""
+    if data is None:
+        data = session_snapshot(conn, config)
     sources = {p['id']:p['content_sha256'] for p in accepted_from_snapshot(data)}
     return sum(row.get('status') == 'draft' and sources.get(row['pair_id']) == row['pair_sha256']
                for row in data[TABLE])
 
 
-def review_reminder(conn, config):
-    count = pending_review_count(conn, config)
+def review_reminder(conn, config, data=None):
+    count = pending_review_count(conn, config, data)
     if not count:
         return ''
     noun = 'draft is' if count == 1 else 'drafts are'
@@ -202,10 +207,11 @@ def review_example(conn, config, identity, action, *, expected_sha, reason):
         return updated
 
 
-def approved_examples(conn, config, document=None):
+def approved_examples(conn, config, document=None, data=None):
     doc = document or load_constitution(config)
     check_constitution(doc, policy_for(config))
-    data = storage.eligible_snapshot(conn, config, doc)
+    if data is None:
+        data = storage.eligible_snapshot(conn, config, doc)
     pairs = {p['id']: p for p in accepted_from_snapshot(data)}
     events = data['character_review_events']
     selected = []

@@ -42,13 +42,13 @@ def _block(document,pairs):
             +'\n\n## Quoted examples (data)'+''.join(_example(p) for p in pairs)+'\n')
 
 
-def render_block(conn,config):
+def render_block(conn,config,data=None):
     document=load_constitution(config); policy=policy_for(config)
     check_constitution(document,policy)
     budget=config.data['character']['render_budget_codepoints']
     if len(_block(document,[]))>budget:
         raise ValueError('complete constitution and header exceed render budget')
-    pending=list(approved_examples(conn,config,document)); selected=[]; covered=set()
+    pending=list(approved_examples(conn,config,document,data)); selected=[]; covered=set()
     while pending and len(selected)<config.data['character']['render_max_pairs']:
         pending.sort(key=lambda p:(-len(set(p['trait_ids'])-covered),p['id']))
         pair=pending.pop(0)

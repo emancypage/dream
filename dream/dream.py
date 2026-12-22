@@ -2185,17 +2185,19 @@ def cmd_context(args: argparse.Namespace) -> int:
         character_diagnostic = None
         reminder_text = ""
         reminder_diagnostic = None
+        character_data = None
         if event_name == "SessionStart":
             try:
-                from character.short import review_reminder
-                reminder_text = review_reminder(conn, args.config)
+                from character.short import review_reminder, session_snapshot
+                character_data = session_snapshot(conn, args.config)
+                reminder_text = review_reminder(conn, args.config, character_data)
             except Exception as reminder_error:
                 reminder_diagnostic = "short-review-unavailable:" + type(reminder_error).__name__
         character_settings = args.config.data["character"]
         if event_name == "SessionStart" and character_settings["hook_injection"]:
             try:
                 from character.render import render_block
-                character_text = render_block(conn, args.config)["text"]
+                character_text = render_block(conn, args.config, character_data)["text"]
             except Exception as character_error:
                 character_diagnostic = "character-unavailable:" + type(character_error).__name__
         from recall_context import compose_hook_context
