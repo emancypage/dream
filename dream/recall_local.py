@@ -11,7 +11,7 @@ from functools import cached_property, lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Sequence
 
-from recall_adapters import AdapterError
+from recall_adapters import AdapterError, build_embedder
 
 if TYPE_CHECKING:
     from recall_types import HybridSettings
@@ -223,6 +223,11 @@ def local_models(settings: HybridSettings) -> tuple[_LocalEmbedder | None, _Loca
     if settings.mode == "off":
         return None, None
     embedder = None
-    if settings.encoder in _ENCODER_DIMENSIONS:
+    if settings.encoder == "server":
+        try:
+            embedder = build_embedder(settings.server)
+        except AdapterError:
+            pass
+    elif settings.encoder in _ENCODER_DIMENSIONS:
         embedder = _local_model(settings.encoder, settings.encoder_dir)
     return embedder, _local_model("mmarco", settings.reranker_dir)

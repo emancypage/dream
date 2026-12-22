@@ -1934,6 +1934,9 @@ def cmd_index_chunks(args: argparse.Namespace) -> int:
 
 
 def cmd_embed(args: argparse.Namespace) -> int:
+    if args.config.recall_settings().hybrid.encoder == "server":
+        print('dream embed: recall.hybrid uses the embedding server for chunks; run dream index-chunks', file=sys.stderr)
+        return 2
     embedder, problem = configured_embedder(args.config)
     if problem:
         print(f"dream embed: embedder misconfigured: {problem}", file=sys.stderr)
@@ -2039,7 +2042,7 @@ def cmd_recall_calibrate(args: argparse.Namespace) -> int:
     if args.mode == EMBEDDER_MODE:
         embedder, problem = configured_embedder(args.config)
         if embedder is None:
-            print(f"recall-calibrate: {EMBEDDER_MODE} needs the configured embedder: {problem or 'the embedder is disabled'}",
+            print(f"recall-calibrate: {EMBEDDER_MODE} needs the configured embedder: {problem or 'it is disabled or serves only chunk recall'}",
                   file=sys.stderr)
             return 2
     apply = bool(getattr(args, "apply", False))

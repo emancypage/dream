@@ -139,11 +139,17 @@ class DreamConfig:
     def recall_settings(self) -> RecallSettings:
         recall = self.data.get("recall")
         recall = recall if isinstance(recall, dict) else {}
+        embedder = self._adapter_settings("embedder", recall)
+        hybrid = dict(recall.get("hybrid", {}))
+        hybrid["exclude_ids"] = tuple(hybrid.get("exclude_ids", ()))
+        if hybrid.get("encoder") == "server":
+            hybrid["server"] = embedder
+            embedder = _DEFAULT_ADAPTER
         return RecallSettings(
             **{key: recall.get(key, _RECALL_DEFAULTS[key]) for key in _RECALL_DEFAULTS},
-            embedder=self._adapter_settings("embedder", recall),
+            embedder=embedder,
             reranker=self._adapter_settings("reranker", recall),
-            hybrid=HybridSettings(**recall.get("hybrid", {})),
+            hybrid=HybridSettings(**hybrid),
         )
 
     def consolidate_settings(self) -> ConsolidateSettings:
@@ -383,16 +389,18 @@ def _validate_recall(recall: Any, optional_errors: list[str]) -> None:
     hybrid = recall.get("hybrid", {})
     if not isinstance(hybrid, dict):
         raise ConfigError("recall.hybrid must be a table")
-    _unknown_keys("recall.hybrid", hybrid, set(vars(HybridSettings())))
+    _unknown_keys("recall.hybrid", hybrid, set(vars(HybridSettings())) - {"server"})
     options = HybridSettings(**hybrid)
     if options.mode not in ("off", "bm25", "dense", "hybrid", "rerank"):
         raise ConfigError("invalid recall.hybrid.mode")
-    if options.encoder not in ("e5", "bge-m3"):
+    if options.encoder not in ("e5", "bge-m3", "server"):
         raise ConfigError("invalid recall.hybrid.encoder")
     if type(options.rerank_top_k) is not int or options.rerank_top_k not in (10, 20):
         raise ConfigError("recall.hybrid.rerank_top_k must be 10 or 20")
     if type(options.timeout_seconds) not in (int, float) or not 0 < options.timeout_seconds <= 3:
         raise ConfigError("recall.hybrid.timeout_seconds must be in (0, 3]")
+    if not isinstance(options.exclude_ids, (list, tuple)) or not all(isinstance(i, str) and i for i in options.exclude_ids):
+        raise ConfigError("recall.hybrid.exclude_ids must be a list of document IDs")
     for key in ("encoder_dir", "reranker_dir", "calibration_path"):
         value = getattr(options, key)
         if not isinstance(value, str) or (value and not Path(value).expanduser().is_absolute()):

@@ -109,6 +109,7 @@ usage_tie_break = false
 
 [recall.hybrid]
 # Opt in only after offline calibration. Local ONNX directories contain a tokenizer and one model.
+# encoder = "server" takes vectors from the [recall.embedder] server instead.
 mode = "off"
 encoder = "e5"
 encoder_dir = ""
@@ -116,6 +117,8 @@ reranker_dir = ""
 calibration_path = ""
 rerank_top_k = 10
 timeout_seconds = 2.8
+# Document IDs to keep out of the chunk index.
+exclude_ids = []
 
 [recall.embedder]
 enabled = false
