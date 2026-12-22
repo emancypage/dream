@@ -220,6 +220,14 @@ def test_turning_chunk_recall_off_stops_sending_questions(server_store, capsys):
     assert server_store.server.requests == []
 
 
+def test_session_start_does_not_use_the_server(server_store, monkeypatch, capsys):
+    server_store.server.requests.clear()
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(
+        {"session_id": "start", "cwd": str(server_store.root), "source": "startup"})))
+    assert dream.main(["--config", str(server_store.path), "context", "session-start"]) == 0
+    assert server_store.server.requests == []
+
+
 def test_long_question_is_shortened_for_the_server(server_store, capsys):
     server_store.server.requests.clear()
     result = _recall(server_store, capsys, POLISH_QUESTION + " bardzo" * 2000)
@@ -228,7 +236,8 @@ def test_long_question_is_shortened_for_the_server(server_store, capsys):
     assert sent.startswith(POLISH_QUESTION) and len(sent) == 2000
 
 
-def test_benchmark_build_uses_the_server_and_skips_excluded_documents(server_store, tmp_path):
+def test_benchmark_build_uses_the_server_and_skips_excluded_documents(server_store, tmp_path, monkeypatch):
+    monkeypatch.setenv("DREAM_CONFIG", str(server_store.path))
     with closing(open_db_readonly(server_store.root / "dream.db")) as conn:
         conn.row_factory = sqlite3.Row
         fields = [field.name for field in dataclasses.fields(RecallDocument)]

@@ -240,6 +240,10 @@ llama-server -m bge-m3-f16.gguf --alias bge-m3 --embeddings --pooling cls \
   -ngl 99 -c 8192 -np 4 -b 2048 -ub 2048 --host 127.0.0.1 --port 8081
 ```
 
+Check the start-up log: a llama.cpp build without GPU support ignores `-ngl`,
+prints `no usable GPU found` and uses the CPU. Keep `-b` and `-ub` at 2048, as
+the server rejects input longer than the physical batch (512 by default).
+
 Other servers with a `/v1/embeddings` route should work, but have not been
 tested. The `model` value must match the name that the server returns.
 
@@ -263,7 +267,8 @@ Run `dream index-chunks` to build the index, set the thresholds with the
 
 - **What is sent.** Scrubbed chunks of approved memories and distilled summaries
   while the index is built, and the first 2,000 characters of the scrubbed
-  question on each search. Raw transcripts are never sent.
+  question on each search. `dream recall-eval` also sends the chunks and
+  questions of its fixture. Raw transcripts are never sent.
   `recall.hybrid.exclude_ids` lists document IDs to keep out of the chunk index
   and away from the server.
 - **Remote servers.** A `base_url` that is not loopback needs
@@ -306,7 +311,7 @@ After installing this update, reconnect existing Dream MCP servers once to load 
 - **Recall usage.** `dream ingest` counts which documents the hooks delivered (whose block reached the agent's context), from hook markers older than 24 hours, into the local `recall_usage` table and deletes those markers. `dream recall` and agent queries are never counted. Usage only annotates and breaks ties; it never deletes anything.
 - **Everything else stays local.** The SQLite database (`~/.claude/dream.db` by default), suggestion previews (`.suggestions/`), and the memory store remain on your machine.
 - **Check your configuration first.** Before the first run, review the `[[sources]]` roots and the `[stages.*]`/`[providers.*]` entries in `~/.config/dream/config.toml` so you know which transcripts are read and where their content is sent.
-- **Local and external effects.** `estimate`, `search`, `status`, `preflight`, `context`, `recall`, `mcp serve`, and `suggestions list` only read the persistent local data. Automatic recall, `dream recall` and the MCP server open SQLite through an immutable read-only connection; the hooks' small deduplication markers live under `/tmp`, and `dream recall` and the MCP server leave none. `mcp install` and `mcp uninstall` edit one client's configuration file, with a backup. `ingest` reads transcripts and updates the local SQLite index; by default it makes no network or model calls, and with `[recall.embedder]` enabled it sends scrubbed document text to the configured embedding server (loopback only unless `remote_data_egress = true`). `distill`, `consolidate`, and configured curation make model calls and write local results. Suggestion review commands update local review state; `accept`, `merge`, and configured apply operations can also update memory files, with backups before live-memory writes.
+- **Local and external effects.** `estimate`, `search`, `status`, `preflight`, `context`, `recall`, `mcp serve`, and `suggestions list` only read the persistent local data. Automatic recall, `dream recall` and the MCP server open SQLite through an immutable read-only connection; the hooks' small deduplication markers live under `/tmp`, and `dream recall` and the MCP server leave none. `mcp install` and `mcp uninstall` edit one client's configuration file, with a backup. `ingest` reads transcripts and updates the local SQLite index; by default it makes no network or model calls, and with `[recall.embedder]` enabled and a local chunk encoder it sends scrubbed document text to the configured embedding server (loopback only unless `remote_data_egress = true`). `distill`, `consolidate`, and configured curation make model calls and write local results. Suggestion review commands update local review state; `accept`, `merge`, and configured apply operations can also update memory files, with backups before live-memory writes.
 - **Cost / subscription usage.** Each model call can incur cost or consume part of your subscription limit. `dream estimate -v` shows how many sessions a distillation run would cover before you run it.
 - **Consent.** Do not run `dream` on confidential transcripts unless you have consciously agreed to send their selected content to the configured provider.
 
