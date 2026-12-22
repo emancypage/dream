@@ -152,3 +152,24 @@ def test_nightly_backup_skips_missing_database_without_creating_it(tmp_path):
     assert backup_daily(config) == {'skipped': 'database missing'}
     assert not config.db_path.exists()
     assert not (tmp_path / 'state').exists()
+
+
+def test_deletion_check_reads_moments_once_for_any_number_of_pairs(tmp_path):
+    from config import load_config
+    from character.storage import deletion_keys, eligible_snapshot
+    config = load_config(tmp_path / 'absent', {'storage': {'memory_root': str(tmp_path / 'memory')}})
+    conn = sqlite3.connect(':memory:')
+    conn.executescript((Path(__file__).parent / 'schema.sql').read_text())
+    for number in range(4):
+        insert_record(conn, 'character_moments', {'id': f'm{number}', 'identity': {'session_id': f's{number}'}, 'correction_seq': number})
+        insert_record(conn, 'character_pairs', {'id': f'p{number}', 'moment_id': f'm{number}', 'prompt_messages': [{'role': 'user', 'content': f'q{number}'}]})
+    correction = {key for key in deletion_keys(conn, {'moment_id': 'm1'}) if key.startswith('correction:')}
+    assert correction
+    insert_record(conn, 'character_review_events', {'id': 'e1', 'action': 'delete', 'deletion_keys': sorted(correction)})
+    statements = []
+    conn.set_trace_callback(statements.append)
+    data = eligible_snapshot(conn, config)
+    conn.set_trace_callback(None)
+    assert [pair['id'] for pair in data['character_pairs']] == ['p0', 'p2', 'p3']
+    full_reads = [sql for sql in statements if 'FROM character_moments' in sql and 'WHERE' not in sql]
+    assert len(full_reads) == 1

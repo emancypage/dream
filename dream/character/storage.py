@@ -15,18 +15,21 @@ def _table(table):
         raise ValueError('invalid character table')
     return table
 
-def records(conn, table):
+def _payloads(conn, table, clause, parameters=()):
     import json
     try:
-        rows = conn.execute(f'SELECT payload_json FROM {_table(table)} ORDER BY id').fetchall()
+        rows = conn.execute(f'SELECT payload_json FROM {_table(table)} {clause}', parameters).fetchall()
     except sqlite3.OperationalError as exc:
         if 'no such table' in str(exc):
             raise ValueError('character schema missing; initialize through ingest or a database-writing character command') from exc
         raise
     return [json.loads(row[0]) for row in rows]
 
+def records(conn, table):
+    return _payloads(conn, table, 'ORDER BY id')
+
 def get_record(conn, table, id):
-    return next((row for row in records(conn, table) if row['id'] == id), None)
+    return next(iter(_payloads(conn, table, 'WHERE id=?', (id,))), None)
 
 def _values(record):
     if not isinstance(record, dict) or not isinstance(record.get('id'), str) or not record['id']:
