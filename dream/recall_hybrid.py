@@ -298,7 +298,7 @@ def _search(conn, query, settings, allowed, embedder, reranker, thresholds, trac
             mode, reason = "hybrid", "missing_calibration"
         elif not _local(reranker):
             mode, reason = "hybrid", "reranker_unavailable"
-    if mode == "hybrid" and not calibrated(mode):
+    if mode in ("dense", "hybrid") and not calibrated(mode):
         mode, reason = "bm25", "missing_calibration"
     if not calibrated(mode):
         return finish(mode, reason="missing_calibration")
@@ -316,29 +316,25 @@ def _search(conn, query, settings, allowed, embedder, reranker, thresholds, trac
     generation, fingerprint, dimension = active
 
     text = scrub_text(query.query_text, Path.home())
-    bm25 = {}
-    if mode != "dense":
-        try:
-            with _timed(trace, "bm25"):
-                pool = _fill_pool(
-                    conn, lambda limit: lexical_hits(conn, generation, text, limit=limit), query, allowed, deadline,
-                )
-        except sqlite3.Error:
-            return finish("bm25", reason="bm25_failed")
-        bm25 = pool.hits
-        trace["bm25_hits"] = len(bm25)
-        if pool.timed_out:
-            return finish("bm25", _candidates({"bm25": bm25}) if calibrated("bm25") else (), "deadline")
+    try:
+        with _timed(trace, "bm25"):
+            pool = _fill_pool(
+                conn, lambda limit: lexical_hits(conn, generation, text, limit=limit), query, allowed, deadline,
+            )
+    except sqlite3.Error:
+        return finish("bm25", reason="bm25_failed")
+    bm25 = pool.hits
+    trace["bm25_hits"] = len(bm25)
+    if pool.timed_out:
+        return finish("bm25", _candidates({"bm25": bm25}) if calibrated("bm25") else (), "deadline")
     lexical = _candidates({"bm25": bm25})
 
     def fallback(why):
-        if mode == "dense":
-            return finish("dense", reason=why)
         return finish("bm25", lexical if calibrated("bm25") else (), why)
 
     if mode == "bm25":
         return finish("bm25", lexical, reason)
-    if not _local(embedder):
+    if embedder is None or (settings.encoder != "server" and not _local(embedder)):
         return fallback("embedder_unavailable")
 
     try:

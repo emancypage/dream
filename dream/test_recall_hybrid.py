@@ -244,15 +244,17 @@ def test_invalid_rerank_output_falls_back_to_calibrated_mode(store, rerank_score
     assert ids(result.selected) == ids(lexical.selected) == ["alpha-0"]
 
 
-def test_dense_error_is_reported_without_using_lexical_fallback(store):
+def test_dense_error_uses_only_a_calibrated_lexical_fallback(store):
     _, bm25, dense = store
+    bm25.return_value = [(fragment("beta"), 3)]
     invalid_encoder = encoder([[1]])
 
     result, _ = run(store, "dense", embedder=invalid_encoder, thresholds={"dense": 0.0, "bm25": 0.0})
+    gated, _ = run(store, "dense", embedder=invalid_encoder, thresholds={"dense": 0.0})
 
-    assert (result.mode, result.fallback_reason) == ("dense", "embed_failed")
-    assert not result.candidates
-    bm25.assert_not_called()
+    assert (result.mode, result.fallback_reason) == ("bm25", "embed_failed")
+    assert ids(result.selected) == ["beta-0"]
+    assert (gated.mode, gated.fallback_reason, gated.selected) == ("bm25", "embed_failed", ())
     dense.assert_not_called()
 
 

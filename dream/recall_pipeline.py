@@ -106,9 +106,9 @@ def rebuild(conn, config):
     if options.mode != "bm25":
         encoder, _ = local_models(options)
         if encoder is None:
-            raise AdapterError("missing local encoder")
+            raise AdapterError("missing encoder")
     allowed = allowed_documents(config.memory_root, config.data["character"]["constitution_path"])
-    return build_index(conn, embedder=encoder, allowed=allowed)
+    return build_index(conn, embedder=encoder, allowed=allowed, allow_remote=options.encoder == "server")
 
 
 def execute(conn, query: RecallQuery, options: HybridSettings, *, allowed, limit=None,
@@ -164,6 +164,8 @@ def preflight(conn, settings):
             return False, "no active chunk index"
         encoder, reranker = local_models(options)
         if options.mode != "bm25":
+            if options.encoder == "server" and encoder is None:
+                return False, 'encoder = "server" needs an enabled and valid [recall.embedder]'
             if encoder is None or active[1:] != (encoder.fingerprint, encoder.dimension):
                 return False, "encoder and index differ"
             encoder.embed(["local check"])
@@ -179,4 +181,4 @@ def preflight(conn, settings):
                 return False, "missing or stale chunk calibration"
     except (AdapterError, ImportError, sqlite3.Error, OSError, ValueError):
         return False, "chunk recall unavailable"
-    return True, "local chunk index ready"
+    return True, "chunk index ready"

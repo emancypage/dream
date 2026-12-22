@@ -166,13 +166,14 @@ def build_copy(config, corpus):
         raise ValueError("opt into chunk recall in the experiment configuration")
     encoder, _ = local_models(settings.hybrid)
     if settings.hybrid.mode != "bm25" and encoder is None:
-        raise ValueError("local encoder missing")
+        raise ValueError("encoder missing")
     allowed = allowed_documents(config.memory_root, config.data["character"]["constitution_path"])
     os.close(os.open(config.db_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
     with closing(open_db(config.db_path)) as conn:
         _ensure_documents(conn, corpus["documents"])
         conn.commit()
-        return build_index(conn, allowed=allowed, embedder=None if settings.hybrid.mode == "bm25" else encoder)
+        return build_index(conn, allowed=allowed, embedder=None if settings.hybrid.mode == "bm25" else encoder,
+                           allow_remote=settings.hybrid.encoder == "server")
 
 
 def main():

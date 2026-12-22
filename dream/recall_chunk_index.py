@@ -246,7 +246,8 @@ def _embed_missing(conn, generation, docs, embedder, dimension, batch_size, allo
         cursor = batch[-1][0]
 
 
-def build_index(conn: sqlite3.Connection, *, embedder=None, allowed, batch_size: int = 16) -> dict:
+def build_index(conn: sqlite3.Connection, *, embedder=None, allowed, batch_size: int = 16,
+                allow_remote: bool = False) -> dict:
     """Stage allowed chunks, durably fill each vector batch, and publish atomically."""
     if type(batch_size) is not int or batch_size <= 0:
         raise ValueError("batch_size must be a positive integer")
@@ -257,7 +258,7 @@ def build_index(conn: sqlite3.Connection, *, embedder=None, allowed, batch_size:
             raise ValueError("embedding fingerprint is empty")
         if type(dimension) is not int or not 1 <= dimension <= MAX_DIMENSION:
             raise ValueError("invalid embedding dimension")
-        if getattr(embedder, "remote_data_egress", False):
+        if getattr(embedder, "remote_data_egress", False) and not allow_remote:
             raise ValueError("chunk indexing requires a local embedding model")
 
     with _write(conn):

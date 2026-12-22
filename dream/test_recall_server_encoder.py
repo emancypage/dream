@@ -1,0 +1,154 @@
+import io
+import json
+import time
+from contextlib import closing
+from types import SimpleNamespace
+
+import pytest
+
+import dream
+from config import load_config
+from recall_adapters import OpenAICompatibleEmbedder
+from recall_chunk_index import active_index, build_index
+from recall_local import local_models
+from recall_pipeline import calibration_key, preflight
+from storage import open_db_readonly
+from test_recall_embedder_http import DIMENSION, MODEL, embedding_server  # noqa: F401
+
+POLISH_QUESTION = "Gdzie jest baza danych?"
+ENGLISH_QUESTION = "npm deployment"
+
+
+def _config(tmp_path, *, hybrid="", **embedder):
+    values = {"enabled": True, "type": "openai-compatible", "model": MODEL, "dimension": DIMENSION, **embedder}
+    path = tmp_path / "config.toml"
+    path.write_text("\n".join([
+        "[storage]", f'db_path = "{tmp_path / "dream.db"}"', f'memory_root = "{tmp_path / "memory"}"',
+        "[character]", f'constitution_path = "{tmp_path / "constitution.md"}"',
+        "[recall]", f'diagnostic_path = "{tmp_path / "diagnostics.jsonl"}"',
+        "[recall.hybrid]", 'mode = "dense"', 'encoder = "server"',
+        f'calibration_path = "{tmp_path / "thresholds.json"}"', hybrid,
+        "[recall.embedder]", *(f"{key} = {json.dumps(value)}" for key, value in values.items()),
+    ]) + "\n", encoding="utf-8")
+    return path
+
+
+def _calibrate(tmp_path, config, modes=("bm25", "dense")):
+    settings = config.recall_settings()
+    encoder, _ = local_models(settings.hybrid)
+    thresholds = {
+        calibration_key(settings.hybrid, mode, event, settings.prompt_budget_codepoints, encoder, None):
+            0.5 if mode == "dense" else 0.0
+        for mode in modes for event in ("prompt", "agent-query")
+    }
+    (tmp_path / "thresholds.json").write_text(json.dumps({"thresholds": thresholds}), encoding="utf-8")
+
+
+@pytest.fixture
+def server_store(tmp_path, monkeypatch, embedding_server):  # noqa: F811
+    monkeypatch.setenv("DREAM_CONTROL_STATE_DIR", str(tmp_path / "control"))
+    monkeypatch.setenv("DREAM_RECALL_STATE_ROOT", str(tmp_path / "hook-state"))
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    (memory / "storage.md").write_text("# Storage\nPostgres runs on the second host.\n", encoding="utf-8")
+    (memory / "shipping.md").write_text("# Shipping\nThe npm deployment needs a signed tag.\n", encoding="utf-8")
+    path = _config(tmp_path, base_url=embedding_server.url)
+    with closing(dream.open_db(tmp_path / "dream.db")):
+        pass
+    assert dream.main(["--config", str(path), "index-chunks"]) == 0
+    _calibrate(tmp_path, load_config(path))
+    return SimpleNamespace(path=path, root=tmp_path, server=embedding_server)
+
+
+def _recall(store, capsys, question):
+    capsys.readouterr()
+    assert dream.main(["--config", str(store.path), "recall", "--json", question]) == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def _active(store):
+    with closing(open_db_readonly(store.root / "dream.db")) as conn:
+        return active_index(conn)
+
+
+def test_question_in_another_language_finds_the_chunk_through_the_server(server_store, capsys):
+    result = _recall(server_store, capsys, POLISH_QUESTION)
+    assert (result["mode"], result["fallback_reason"]) == ("dense", None)
+    assert "Postgres runs on the second host." in result["context"]
+    assert "signed tag" not in result["context"]
+
+
+def test_stopped_server_falls_back_to_words(server_store, capsys):
+    server_store.server.behave("status-500")
+    result = _recall(server_store, capsys, ENGLISH_QUESTION)
+    assert (result["mode"], result["fallback_reason"]) == ("bm25", "embed_failed")
+    assert "signed tag" in result["context"]
+
+
+def test_hanging_server_does_not_hold_the_prompt_hook(server_store, monkeypatch, capsys):
+    server_store.server.behave("slow", delay=6)
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(
+        {"session_id": "slow-server", "cwd": str(server_store.root), "prompt": ENGLISH_QUESTION})))
+    capsys.readouterr()
+    started = time.monotonic()
+    assert dream.main(["--config", str(server_store.path), "context", "prompt"]) == 0
+    assert time.monotonic() - started < 4
+    assert "signed tag" in json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
+
+
+def test_index_from_another_model_is_not_searched_with_server_vectors(server_store, capsys):
+    with closing(dream.open_db(server_store.root / "dream.db")) as conn, conn:
+        conn.execute("UPDATE recall_chunk_generations SET fingerprint='local:other-model'")
+    result = _recall(server_store, capsys, ENGLISH_QUESTION)
+    assert (result["mode"], result["fallback_reason"]) == ("bm25", "embedding_mismatch")
+    assert "signed tag" in result["context"]
+
+
+@pytest.mark.parametrize("behaviour", ["model-mismatch", "wrong-dimension", "status-500"])
+def test_failed_rebuild_is_visible_and_keeps_the_active_index(server_store, capsys, behaviour):
+    before = _active(server_store)
+    (server_store.root / "memory" / "new.md").write_text("# New\nA pottery glaze note.\n", encoding="utf-8")
+    server_store.server.behave(behaviour)
+    assert dream.main(["--config", str(server_store.path), "index-chunks"]) == 1
+    assert "Chunk index incomplete" in capsys.readouterr().err
+    assert _active(server_store) == before
+
+
+@pytest.mark.parametrize("embedder", [
+    {"enabled": False},
+    {"dimension": 0},
+    {"base_url": "http://192.0.2.1:8081"},
+])
+def test_unusable_server_settings_keep_word_search_and_are_reported(server_store, capsys, embedder):
+    _config(server_store.root, **{"base_url": server_store.server.url, **embedder})
+    before = len(server_store.server.requests)
+    result = _recall(server_store, capsys, ENGLISH_QUESTION)
+    assert result["mode"] == "bm25"
+    assert "signed tag" in result["context"]
+    assert len(server_store.server.requests) == before
+    with closing(open_db_readonly(server_store.root / "dream.db")) as conn:
+        ready, detail = preflight(conn, load_config(server_store.path).recall_settings())
+    assert not ready and "recall.embedder" in detail
+
+
+def test_preflight_accepts_a_working_server(server_store):
+    with closing(open_db_readonly(server_store.root / "dream.db")) as conn:
+        assert preflight(conn, load_config(server_store.path).recall_settings())[0]
+
+
+class RemoteServer(OpenAICompatibleEmbedder):
+    """Reports itself as remote while the test server stays on loopback."""
+
+    remote_data_egress = True
+
+
+def test_remote_server_needs_the_server_encoder(server_store, monkeypatch, capsys):
+    remote = RemoteServer(server_store.server.url, MODEL, DIMENSION, 1.5)
+    with closing(dream.open_db(server_store.root / "dream.db")) as conn:
+        with pytest.raises(ValueError, match="local embedding model"):
+            build_index(conn, embedder=remote, allowed=lambda _: True)
+    monkeypatch.setattr("recall_local.build_embedder", lambda _settings: remote)
+    (server_store.root / "memory" / "new.md").write_text("# New\nA pottery glaze note.\n", encoding="utf-8")
+    assert dream.main(["--config", str(server_store.path), "index-chunks"]) == 0
+    result = _recall(server_store, capsys, "ceramika")
+    assert result["mode"] == "dense" and "pottery glaze" in result["context"]
