@@ -34,6 +34,15 @@ def approve_example(db, c, pair, body=None):
     return short.review_example(db, c, draft['id'], 'approve', expected_sha=draft['content_sha256'], reason='Reviewed the short wording')
 
 
+def accept_copy(r, db, c, pair, identity):
+    """A copy is a fixture source with its own human review event."""
+    copy = storage.insert_record(db, 'character_pairs', dict(pair, id=identity, revision=1, status='pending'))
+    judgment = storage.records(db, 'character_judgments')[0]
+    storage.insert_record(db, 'character_judgments', dict(judgment, id='judge-'+identity, pair_id=identity, pair_revision=1, pair_sha256=copy['content_sha256']))
+    db.commit()
+    return r.review_pair(db, c, identity, 'accept', expected_sha=copy['content_sha256'], reason='Checked')
+
+
 def test_draft_excluded_until_exact_human_approval_and_full_records_unchanged(env, monkeypatch):
     short, r, c, db, pair = prepared(env, monkeypatch)
     before = storage.snapshot(db)
@@ -132,13 +141,7 @@ def test_three_approved_short_examples_fit_budget(env, monkeypatch):
     short, r, c, db, pair = prepared(env, monkeypatch)
     approve_example(db, c, pair)
     for identity in ('second', 'third'):
-        # A copy is a fixture source with its own human review event.
-        p = storage.insert_record(db, 'character_pairs', dict(pair, id=identity, revision=1, status='pending'))
-        judgment = storage.records(db, 'character_judgments')[0]
-        storage.insert_record(db, 'character_judgments', dict(judgment, id='judge-'+identity, pair_id=identity, pair_revision=1, pair_sha256=p['content_sha256']))
-        db.commit()
-        p = r.review_pair(db, c, identity, 'accept', expected_sha=p['content_sha256'], reason='Checked')
-        approve_example(db, c, p)
+        approve_example(db, c, accept_copy(r, db, c, pair, identity))
     result = render.render_block(db, c)
     assert set(result['manifest']['pair_ids']) == {'p', 'second', 'third'}
     assert len(result['text']) <= c.data['character']['render_budget_codepoints']

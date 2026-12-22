@@ -7,7 +7,7 @@ import dream
 import metrics
 from config import load_config
 from test_character_judge import env
-from test_character_short import BODY, prepared, approve_example
+from test_character_short import BODY, accept_copy, prepared, approve_example
 from character import short, storage
 from recall_context import compose_hook_context
 from recall_types import RecallDiagnostics, RecallResult
@@ -57,36 +57,43 @@ def test_session_start_reminds_without_injecting_draft_text(env, monkeypatch, ca
     assert 'Dream review reminder' not in context('session-start')
 
 
-def test_session_start_builds_reminder_and_character_from_one_snapshot(env, monkeypatch, capsys):
+DRAFT_FEEDBACK = 'This wording still waits for review.'
+
+
+@pytest.fixture
+def start_session(env, monkeypatch, capsys):
+    """Run the hook on a store with one approved example and one pending draft."""
     short_module,r,c,db,pair = prepared(env,monkeypatch)
     c.data['character']['hook_injection'] = True
-    short.draft_example(db,c,'p',expected_pair_sha=pair['content_sha256'],body=BODY)
+    approve_example(db,c,pair)
+    second = accept_copy(r,db,c,pair,'second')
+    short.draft_example(db,c,'second',expected_pair_sha=second['content_sha256'],body=dict(BODY,feedback=DRAFT_FEEDBACK))
+    db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
     monkeypatch.setattr(dream,'claim_hook_event',lambda *a:'token')
     monkeypatch.setattr(dream,'finish_hook_event',lambda *a,**k:None)
     monkeypatch.setattr(dream,'run_context',lambda *a,**k:RecallResult((),'normal recall','lexical',None,RecallDiagnostics(0,0,None,0,0,None)))
-    db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+    def start():
+        payload={'session_id':'shared-snapshot-test','source':'startup','cwd':str(c.db_path.parent)}
+        monkeypatch.setattr(dream.sys,'stdin',io.StringIO(json.dumps(payload)))
+        assert dream.cmd_context(SimpleNamespace(context_cmd='session-start',config=c,db=c.db_path,explain=False)) == 0
+        return json.loads(capsys.readouterr().out)['hookSpecificOutput']['additionalContext']
+    return start
+
+
+def test_session_start_builds_reminder_and_character_from_one_snapshot(start_session, monkeypatch):
     original, calls = storage.eligible_snapshot, []
     def counted(*args,**kwargs):
         calls.append(args)
         return original(*args,**kwargs)
     monkeypatch.setattr(storage,'eligible_snapshot',counted)
-    payload={'session_id':'one-snapshot-test','source':'startup','cwd':str(c.db_path.parent)}
-    monkeypatch.setattr(dream.sys,'stdin',io.StringIO(json.dumps(payload)))
-    assert dream.cmd_context(SimpleNamespace(context_cmd='session-start',config=c,db=c.db_path,explain=False)) == 0
-    text=json.loads(capsys.readouterr().out)['hookSpecificOutput']['additionalContext']
-    assert '1 short example draft' in text and '# Trusted character' in text and 'normal recall' in text
+    text=start_session()
+    assert '1 short example draft' in text and 'normal recall' in text
+    assert BODY['feedback'] in text and DRAFT_FEEDBACK not in text
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize('broken',['eligible_snapshot','review_reminder'])
-def test_session_start_keeps_character_when_the_reminder_fails(env, monkeypatch, capsys, broken):
-    short_module,r,c,db,pair = prepared(env,monkeypatch)
-    c.data['character']['hook_injection'] = True
-    monkeypatch.setattr(dream,'claim_hook_event',lambda *a:'token')
-    monkeypatch.setattr(dream,'finish_hook_event',lambda *a,**k:None)
-    monkeypatch.setattr(dream,'run_context',lambda *a,**k:RecallResult((),'normal recall','lexical',None,RecallDiagnostics(0,0,None,0,0,None)))
-    db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
-    module = storage if broken == 'eligible_snapshot' else short
+@pytest.mark.parametrize('module,broken',[(storage,'eligible_snapshot'),(short,'review_reminder')])
+def test_session_start_keeps_character_when_the_reminder_fails(start_session, monkeypatch, module, broken):
     original, calls = getattr(module,broken), []
     def fails_first(*args,**kwargs):
         calls.append(args)
@@ -94,12 +101,10 @@ def test_session_start_keeps_character_when_the_reminder_fails(env, monkeypatch,
             raise ValueError('unavailable')
         return original(*args,**kwargs)
     monkeypatch.setattr(module,broken,fails_first)
-    payload={'session_id':'reminder-failure-test','source':'startup','cwd':str(c.db_path.parent)}
-    monkeypatch.setattr(dream.sys,'stdin',io.StringIO(json.dumps(payload)))
-    assert dream.cmd_context(SimpleNamespace(context_cmd='session-start',config=c,db=c.db_path,explain=False)) == 0
-    text=json.loads(capsys.readouterr().out)['hookSpecificOutput']['additionalContext']
-    assert '# Trusted character' in text and 'normal recall' in text
+    text=start_session()
+    assert BODY['feedback'] in text and 'normal recall' in text
     assert 'Dream review reminder' not in text
+    assert 'Dream review reminder' in start_session()
 
 
 def test_reminder_survives_oversized_character_without_breaking_budget():
