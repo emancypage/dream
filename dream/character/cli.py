@@ -83,13 +83,18 @@ def _save(config, result, outputs, manifest_name):
     return {'files': list(outputs), 'manifest': manifest_name}
 
 
-def _initialize_for_mutation(config):
+def _open_batch_reader(path):
+    """Follow commits from the separate writer between items in a batch."""
+    return sqlite3.connect(f'{path.resolve().as_uri()}?mode=ro', uri=True)
+
+
+def _initialize_for_mutation(config, open_reader):
     """Perform the approved host schema migration before selecting model work."""
     from character.constitution import load_constitution
     from character.storage import open_writer
     ready = False
     if config.db_path.exists():
-        reader = open_db_readonly(config.db_path)
+        reader = open_reader(config.db_path)
         try:
             migrations = reader.execute("SELECT 1 FROM sqlite_master WHERE name='schema_migrations'").fetchone()
             ready = bool(migrations and reader.execute('SELECT COALESCE(MAX(version),0) FROM schema_migrations').fetchone()[0] >= 4)
@@ -119,9 +124,10 @@ def run(args):
         mutation = (action in ('generate', 'judge', 'accept', 'reject', 'defer', 'edit')
                     or action == 'short' and args.short_cmd in ('draft', 'generate', 'approve', 'reject')
                     or action == 'eval' and not args.report)
+        open_reader = _open_batch_reader if action in ('generate', 'judge') else open_db_readonly
         if mutation:
-            _initialize_for_mutation(cfg)
-        conn = open_db_readonly(cfg.db_path)
+            _initialize_for_mutation(cfg, open_reader)
+        conn = open_reader(cfg.db_path)
         if action in ('estimate', 'generate'):
             from character.generate import estimate, generate_pairs
             method = estimate if action == 'estimate' else generate_pairs

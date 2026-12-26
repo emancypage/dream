@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
+import logging
 import sqlite3
 import tempfile
 import os
@@ -215,6 +216,12 @@ def open_writer(config):
     try:
         with conn:
             yield conn
+        # A batch reader stays open between writes. Try to clear the WAL for immutable hook readers.
+        try:
+            conn.execute('PRAGMA busy_timeout=0')
+            conn.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
+        except sqlite3.Error as exc:
+            logging.getLogger(__name__).warning('Character write committed but WAL checkpoint failed (%s)', exc)
     finally:
         conn.close()
 
