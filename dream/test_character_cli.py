@@ -1,6 +1,9 @@
 import json
+from contextlib import closing
+
+import pytest
+
 import dream
-from config import load_config
 
 
 def test_disabled_nightly_character_commands_do_not_open_database(tmp_path, monkeypatch, capsys):
@@ -15,13 +18,37 @@ def test_disabled_nightly_character_commands_do_not_open_database(tmp_path, monk
 
 
 def test_character_help_lists_manual_and_deployment_commands(capsys):
-    import pytest
     with pytest.raises(SystemExit) as exc:
         dream.main(['character', '--help'])
     assert exc.value.code == 0
     output = capsys.readouterr().out
     for name in ('estimate', 'generate', 'judge', 'accept', 'edit', 'render', 'eval', 'export'):
         assert name in output
+
+
+@pytest.mark.parametrize('action,table', [('generate', 'character_pairs'), ('judge', 'character_judgments')])
+def test_batch_and_sandbox_readers_see_each_committed_result(tmp_path, monkeypatch, action, table):
+    from character import storage
+    db = tmp_path / 'dream.db'
+    dream.open_db(db).close()
+    cfg = tmp_path / 'config.toml'
+    cfg.write_text(
+        f'[storage]\ndb_path="{db}"\nmemory_root="{tmp_path / "memory"}"\n'
+        '[character]\nenabled=true\n'
+    )
+
+    def batch(reader, config, **kwargs):
+        assert storage.records(reader, table) == []
+        for i in range(2):
+            with storage.open_writer(config) as writer:
+                saved = storage.insert_record(writer, table, {'id': str(i), 'text': 'x' * 5000})
+            assert storage.get_record(reader, table, str(i)) == saved
+            with closing(dream.open_db_readonly(db)) as sandbox:
+                assert storage.get_record(sandbox, table, str(i)) == saved
+        return {'failures': []}
+
+    monkeypatch.setattr(f'character.{action}.{action}_pairs', batch)
+    assert dream.main(['--config', str(cfg), 'character', action, '--limit', '2']) == 0
 
 
 def test_eval_report_reopens_snapshot_after_writing_results(tmp_path, monkeypatch, capsys):
@@ -71,9 +98,6 @@ def test_enabled_writer_migrates_v2_but_readers_do_not(tmp_path, monkeypatch, ca
     assert list(tmp_path.glob('dream.db.bak-*'))
     with sqlite3.connect(db) as check:
         assert check.execute('SELECT max(version) FROM schema_migrations').fetchone()[0] == 4
-
-
-import pytest
 
 @pytest.mark.parametrize('command', [['render'], ['export', '--format', 'dpo-jsonl']])
 def test_saved_render_and_export_never_migrate_database(tmp_path, command):

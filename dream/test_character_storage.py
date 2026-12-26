@@ -94,6 +94,24 @@ def test_ordinary_writes_never_create_backups(tmp_path):
     assert not (tmp_path / 'state' / 'backups').exists()
 
 
+def test_checkpoint_error_does_not_report_committed_write_as_failed(tmp_path, caplog):
+    from contextlib import closing
+    from character.storage import open_writer
+
+    def deny_checkpoint(action, name, *_):
+        if action == sqlite3.SQLITE_PRAGMA and name == 'wal_checkpoint':
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    config = _writer_config(tmp_path)
+    with open_writer(config) as writer:
+        saved = insert_record(writer, 'character_judgments', {'id': 'j1'})
+        writer.set_authorizer(deny_checkpoint)
+    assert 'WAL checkpoint failed' in caplog.text
+    with closing(sqlite3.connect(config.db_path)) as reader:
+        assert records(reader, 'character_judgments') == [saved]
+
+
 def test_nightly_backup_is_small_bounded_and_once_per_day_across_processes(tmp_path):
     import json
     import os
